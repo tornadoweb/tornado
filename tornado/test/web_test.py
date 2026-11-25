@@ -4672,6 +4672,12 @@ class CrossOriginProtectionTest(SimpleHandlerTestCase):
         with self.assertRaises(ValueError):
             Application([], trusted_origins=["https://example.com", "null"])
 
+    def test_string_trusted_origins_rejected(self):
+        # A string would be searched as a substring, trusting any origin
+        # that is a prefix of the configured one.
+        with self.assertRaises(TypeError):
+            Application([], trusted_origins="https://example.com")
+
     def test_sec_fetch_site_cross_site_no_origin(self):
         # trusted_origins can't help without an Origin, so don't suggest it.
         with ExpectLog(

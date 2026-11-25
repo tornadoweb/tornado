@@ -58,6 +58,10 @@ Backwards-incompatible changes
   - `.Application` raises `ValueError` if the ``trusted_origins`` setting contains
     ``"null"``. Any page can send ``Origin: null`` (for example, from a sandboxed iframe),
     so trusting it would trust every origin.
+  - `.Application` raises `TypeError` if the ``trusted_origins`` setting is a string
+    instead of a list. A string was searched as a substring, so that
+    ``trusted_origins="https://example.com"`` also trusted ``https://example.co``.
+    (This change is also in Tornado 6.6.2.)
 
 - ``tornado.auth.OpenIdMixin`` has been removed (it was deprecated in Tornado 6.6).
 - `.HTTPServer`'s new ``header_timeout`` defaults to 60 seconds. Previously a client could
