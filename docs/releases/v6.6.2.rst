@@ -13,6 +13,12 @@ Security Fixes
   Applications that set a single origin as a string will fail at startup and must
   change it to a list (``["https://example.com"]``).
 
+Deprecation notice
+~~~~~~~~~~~~~~~~~~
+
+- Support for HTTP header lines terminated by LF without CR is still deprecated, but its
+  removal has been postponed back to Tornado 7.0 (Tornado 6.6.1 had moved it to 6.7).
+
 Bug Fixes
 ~~~~~~~~~
 
