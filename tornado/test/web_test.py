@@ -4094,6 +4094,14 @@ class CrossOriginProtectionTest(SimpleHandlerTestCase):
                 self.assertEqual(response.code, 403)
 
 
+class CrossOriginProtectionTrustedOriginsTypeTest(TestCase):
+    def test_string_trusted_origins_rejected(self):
+        # A string would be searched as a substring, trusting any origin
+        # that is a substring of the configured one.
+        with self.assertRaises(TypeError):
+            Application([], trusted_origins="https://example.com")
+
+
 class CrossOriginProtectionDisabledTest(SimpleHandlerTestCase):
     class Handler(RequestHandler):
         def post(self):
