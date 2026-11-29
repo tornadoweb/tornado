@@ -20,6 +20,7 @@ import unittest
 import urllib.parse
 import warnings
 from io import BytesIO
+from unittest import mock
 
 from tornado import gen, locale
 from tornado.concurrent import Future
@@ -1384,6 +1385,10 @@ class StaticFileTest(WebTestCase):
             def get_modified_time(self):
                 return None
 
+        class SurrogateStaticFileHandler(StaticFileHandler):
+            def parse_url_path(self, url_path):
+                return url_path.replace("SURROGATE", "\ud800")
+
         return [
             ("/static_url/(.*)", StaticUrlHandler),
             ("/abs_static_url/(.*)", AbsoluteStaticUrlHandler),
@@ -1396,6 +1401,11 @@ class StaticFileTest(WebTestCase):
             (
                 "/no_mtime_static/(.*)",
                 NoMtimeStaticFileHandler,
+                dict(path=self.static_dir),
+            ),
+            (
+                "/surrogate_static/(.*)",
+                SurrogateStaticFileHandler,
                 dict(path=self.static_dir),
             ),
             ("/root_static/(.*)", StaticFileHandler, dict(path="/")),
@@ -1799,6 +1809,60 @@ class StaticFileTest(WebTestCase):
         # The same file is still served without the null byte.
         self.assertEqual(self.get_and_head("/static/robots.txt").code, 200)
 
+    def test_static_unicode_encode_error(self):
+        # Paths that cannot be encoded in the filesystem encoding (e.g.
+        # non-ASCII characters under an ASCII locale, or lone surrogates
+        # under UTF-8) should produce 404 rather than a 500 traceback.
+        def raise_on_rlm(orig):
+            def wrapper(path, *args, **kwargs):
+                if isinstance(path, str) and "\u200f" in path:
+                    idx = path.index("\u200f")
+                    raise UnicodeEncodeError(
+                        "ascii", path, idx, idx + 1, "ordinal not in range(128)"
+                    )
+                return orig(path, *args, **kwargs)
+
+            return wrapper
+
+        # Simulate an ASCII filesystem encoding at each filesystem call
+        # site in validate_absolute_path.
+        for target, orig in [
+            ("os.path.realpath", os.path.realpath),
+            ("os.path.isdir", os.path.isdir),
+            ("os.stat", os.stat),
+        ]:
+            with self.subTest(target=target):
+                with mock.patch(target, side_effect=raise_on_rlm(orig)):
+                    for path in [
+                        "/static/robots.txt%E2%80%8F",
+                        "/static/chat.html%E2%80%8F",
+                    ]:
+                        response = self.get_and_head(path)
+                        self.assertEqual(response.code, 404)
+                    # Encodable files continue to be served normally.
+                    self.assertEqual(self.get_and_head("/static/robots.txt").code, 200)
+
+        # Path traversal still returns 403 even if the path also contains
+        # unencodable characters.
+        self.http_client.close()
+        self.http_client = SimpleAsyncHTTPClient()
+        with mock.patch("os.path.realpath", side_effect=raise_on_rlm(os.path.realpath)):
+            with ExpectLog(gen_log, ".*not in root static directory"):
+                response = self.get_and_head("/static/../static_foo.txt%E2%80%8F")
+            self.assertEqual(response.code, 403)
+
+    def test_static_unencodable_surrogate(self):
+        # On POSIX with a UTF-8 filesystem encoding, a lone surrogate triggers
+        # a real UnicodeEncodeError in os.path.realpath and os.stat without
+        # mocking. On Windows, the path does not exist and also returns 404.
+        response = self.get_and_head("/surrogate_static/SURROGATE")
+        self.assertEqual(response.code, 404)
+        with self.assertRaises(HTTPError) as cm:
+            StaticFileHandler._stat_regular_file(
+                os.path.join(self.static_dir, "\ud800"), "\ud800"
+            )
+        self.assertEqual(cm.exception.status_code, 404)
+
     def test_static_directory_without_default_filename(self):
         # Without a default_filename, a directory is not servable. This
         # shares the stat() that validate_absolute_path performs, so it is
@@ -1961,6 +2025,28 @@ class StaticFileSymlinkTest(WebTestCase):
             with self.subTest(path=path):
                 response = self.fetch(path, follow_redirects=False)
                 self.assertEqual(response.code, 404)
+
+    def test_default_filename_unicode_encode_error(self):
+        # With default_filename set, a path that cannot be encoded in the
+        # filesystem encoding is still a 404, not a 500 or a redirect.
+        orig_realpath = os.path.realpath
+
+        def raise_on_rlm(path, *args, **kwargs):
+            if isinstance(path, str) and "\u200f" in path:
+                idx = path.index("\u200f")
+                raise UnicodeEncodeError(
+                    "ascii", path, idx, idx + 1, "ordinal not in range(128)"
+                )
+            return orig_realpath(path, *args, **kwargs)
+
+        with mock.patch("os.path.realpath", side_effect=raise_on_rlm):
+            for path in [
+                "/default_filename/chat.html%E2%80%8F",
+                "/default_filename/chat.html%E2%80%8F/",
+            ]:
+                with self.subTest(path=path):
+                    response = self.fetch(path, follow_redirects=False)
+                    self.assertEqual(response.code, 404)
 
     def test_symlinked_default_filename(self):
         # The default filename is appended after the directory has been
