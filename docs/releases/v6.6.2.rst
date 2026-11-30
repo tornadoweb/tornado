@@ -1,0 +1,43 @@
+What's new in Tornado 6.6.2
+===========================
+
+Dec 2, 2026
+-----------
+
+Security Fixes
+~~~~~~~~~~~~~~
+
+- `.Application` now raises `TypeError` if the ``trusted_origins`` setting is a string
+  instead of a list. A string was searched as a substring, so that
+  ``trusted_origins="https://example.com"`` also trusted ``https://example.co``.
+  Applications that set a single origin as a string will fail at startup and must
+  change it to a list (``["https://example.com"]``).
+
+Bug Fixes
+~~~~~~~~~
+
+- ``StaticFileHandler`` once again returns a 404 instead of a 500 (with a logged
+  traceback) for a request path containing a null byte (such as ``/static/foo%00``).
+  This was a regression in Tornado 6.5.9.
+- When `.HTTPServer` is used with ``decompress_request=True``, a limit set with
+  `.HTTP1Connection.set_max_body_size` (for example, in ``prepare()`` of a handler using
+  `.stream_request_body`) now also applies to the decompressed size of a gzipped request
+  body. Previously the decompressed body was limited by the server-wide
+  ``max_body_size`` instead.
+- `.WSGIContainer` now discards the response body for ``HEAD`` requests. Previously a
+  WSGI application that returned a body for ``HEAD`` (such as Django) caused the
+  connection to fail.
+- ``python -m tornado.autoreload -m module`` works again on Python 3.14 (previously it
+  raised `AttributeError` when the module exited).
+- Websocket control frames (such as pings) interleaved with the fragments of a
+  compressed message no longer break decompression. Control frames with the
+  compression bit set (which RFC 7692 forbids) now fail the connection.
+- A websocket message that is not valid deflate data now closes the connection with
+  code 1007 instead of logging an uncaught exception.
+- ``simple_httpclient`` now fails a request immediately when the connection fails while
+  the response body is being read (for example, if the server resets the connection),
+  instead of logging an uncaught exception and failing with a timeout when
+  ``request_timeout`` expires. The exception raised is the underlying error (such as
+  `ConnectionResetError`) instead of ``HTTPTimeoutError``.
+- `.HTTPServer` now closes server connections when their request loop is cancelled
+  (for example, at shutdown) instead of leaving them open.
