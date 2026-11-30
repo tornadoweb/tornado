@@ -18,7 +18,9 @@ import functools
 import gzip
 import logging
 import pickle
+import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -41,6 +43,7 @@ from tornado.escape import (
 from tornado import gen, netutil
 from tornado.locks import Event
 from tornado.httpclient import (
+    AsyncHTTPClient,
     HTTPClient,
     HTTPError,
     HTTPRequest,
@@ -54,6 +57,7 @@ from tornado.iostream import IOStream
 from tornado.log import app_log, gen_log
 from tornado.test.util import (
     AsyncHTTPTestCase,
+    AsyncTestCase,
     TestCase,
     abstract_base_test,
     ignore_deprecation,
@@ -324,11 +328,11 @@ class GzipBombHandler(RequestHandler):
 
 
 class BrotliBombHandler(RequestHandler):
-    """Sends a brotli-encoded bomb that the client never asked for.
+    """Sends a brotli-encoded bomb, whether or not the client asked for it.
 
-    No client implementation requests brotli, but libcurl builds its decoder
-    from the ``Content-Encoding`` of the response without checking it against
-    what was requested, so ``curl_httpclient`` decodes this anyway.
+    libcurl builds its decoder from the ``Content-Encoding`` of the response
+    without checking it against what was requested, so ``curl_httpclient``
+    must refuse this itself unless brotli was enabled.
     """
 
     def get(self):
@@ -351,9 +355,8 @@ class LargeBodyHandler(RequestHandler):
 
 
 class HTTPClientCommonTestCase(AsyncHTTPTestCase):
-    # Set by subclasses whose client decodes ``Content-Encoding: br``. No
-    # implementation asks for brotli, so this is only true where the client
-    # decodes an encoding it did not request (see BrotliBombHandler).
+    # Set by subclasses whose client can decode ``Content-Encoding: br``
+    # when it is enabled with ``decompress_response``.
     decompresses_brotli = False
 
     def get_app(self):
@@ -493,13 +496,24 @@ class HTTPClientCommonTestCase(AsyncHTTPTestCase):
         # was refused, not accumulated.
         self.assertLess(peak, UNBUFFERABLE_BOMB_SIZE // 2)
 
+    def test_unsolicited_brotli_not_decoded(self):
+        # brotli is not enabled by default, so a response that uses it
+        # anyway must never reach a brotli decoder. Clients may either
+        # refuse it or pass it through undecoded.
+        try:
+            response = self.fetch("/brotli_bomb", raise_error=True)
+        except HTTPError as e:
+            self.assertIn("Content-Encoding", str(e))
+        else:
+            self.assertEqual(response.headers["Content-Encoding"], "br")
+            self.assertEqual(response.body, BROTLI_BOMB)
+
     @skipIfNoTracemalloc
-    def test_streaming_unsolicited_brotli_bomb(self):
-        # A client that decodes an encoding it did not request can be
-        # reached by a codec whose expansion ratio is hundreds of times
-        # deflate's. The transfer need not survive -- libcurl aborts it once
-        # its own pause buffer cannot hold the expansion -- but either way
-        # the expansion must not be buffered.
+    def test_streaming_brotli_bomb(self):
+        # A codec whose expansion ratio is hundreds of times deflate's. The
+        # transfer need not survive -- libcurl aborts it once its own pause
+        # buffer cannot hold the expansion -- but either way the expansion
+        # must not be buffered.
         if not self.decompresses_brotli:
             self.skipTest("client does not decompress Content-Encoding: br")
         received = 0
@@ -512,7 +526,11 @@ class HTTPClientCommonTestCase(AsyncHTTPTestCase):
         try:
             tracemalloc.reset_peak()
             try:
-                self.fetch("/brotli_bomb", streaming_callback=streaming_callback)
+                self.fetch(
+                    "/brotli_bomb",
+                    streaming_callback=streaming_callback,
+                    decompress_response={"gzip", "br"},
+                )
             except HTTPError:
                 pass
             peak = tracemalloc.get_traced_memory()[1]
@@ -520,7 +538,7 @@ class HTTPClientCommonTestCase(AsyncHTTPTestCase):
             tracemalloc.stop()
 
         # More than was sent on the wire, i.e. the response really was
-        # decoded with an encoding we never asked for.
+        # decoded.
         self.assertGreater(received, len(BROTLI_BOMB))
         self.assertLess(peak, 16 * 1024 * 1024)
 
@@ -796,7 +814,10 @@ Transfer-Encoding: chunked
         # bytes as UTF-8 (and encode spaces).
         location = url_escape("/echo_uri/\u00e9 x")
         response = self.fetch_raw_redirect("location=" + location)
-        self.assertEqual(response.body, b"/echo_uri/%C3%A9%20x")
+        # Percent-encoding is case-insensitive, and some versions of libcurl
+        # (such as 8.5.0 in Ubuntu 24.04) use lowercase hex digits.
+        body = re.sub(rb"%[0-9a-f]{2}", lambda m: m.group().upper(), response.body)
+        self.assertEqual(body, b"/echo_uri/%C3%A9%20x")
 
     def curl_module(self):
         """Returns the pycurl module if the client in use is curl_httpclient.
@@ -906,6 +927,31 @@ Transfer-Encoding: chunked
         f = gzip.GzipFile(mode="r", fileobj=response.buffer)
         self.assertEqual(f.read(), b"asdfqwer")
 
+    def test_decompress_response_collection(self):
+        response = self.fetch("/chunk", decompress_response={"GZIP"})
+        self.assertEqual(response.body, b"asdfqwer")
+
+        # An empty collection disables decompression, like False.
+        response = self.fetch(
+            "/chunk", decompress_response=set(), headers={"Accept-Encoding": "gzip"}
+        )
+        self.assertEqual(response.headers["Content-Encoding"], "gzip")
+        self.assertEqual(len(response.body), 34)
+
+    def test_decompress_response_accept_encoding(self):
+        # Encodings the client cannot decode are not requested.
+        response = self.fetch(
+            "/echo_headers", decompress_response={"gzip", "no-such-encoding"}
+        )
+        self.assertEqual(json_decode(response.body)["Accept-Encoding"], "gzip")
+
+        response = self.fetch("/echo_headers", decompress_response=False)
+        self.assertNotIn("Accept-Encoding", json_decode(response.body))
+
+    def test_decompress_response_str(self):
+        with self.assertRaises(TypeError):
+            HTTPRequest(self.get_url("/hello"), decompress_response="gzip")
+
     def test_invalid_gzip(self):
         # test if client hangs on tricky invalid gzip
         # curl/simple httpclient have different behavior (exception, logging)
@@ -979,6 +1025,43 @@ Transfer-Encoding: chunked
             self.assertEqual(response.body, b"TestDefaultUserAgent")
         finally:
             client.close()
+
+    def test_configure_defaults_disallowed(self):
+        for defaults in [
+            dict(auth_username="me"),
+            dict(auth_password="secret"),
+            dict(auth_username="me", auth_password="secret"),
+            dict(headers={"Authorization": "secret"}),
+        ]:
+            with self.subTest(defaults=defaults):
+                with self.assertRaises(ValueError):
+                    self.http_client.__class__(force_instance=True, defaults=defaults)
+
+    @gen_test
+    def test_fetch_does_not_modify_request(self):
+        # fetch() adds headers such as Host and Authorization to its own
+        # copy of the request, not to the caller's request or headers.
+        for headers_type in [dict, HTTPHeaders]:
+            with self.subTest(headers_type=headers_type.__name__):
+                headers = headers_type({"X-Test": "1"})
+                request = HTTPRequest(
+                    self.get_url("/echo_headers"),
+                    headers=headers,
+                    auth_username="me",
+                    auth_password="secret",
+                )
+                response = yield self.http_client.fetch(request)
+                self.assertIn("Authorization", json_decode(response.body))
+                self.assertEqual(dict(headers), {"X-Test": "1"})
+                self.assertEqual(dict(request.headers), {"X-Test": "1"})
+                # Fetching the same request again without credentials
+                # doesn't send the ones from the first fetch.
+                request.auth_username = None
+                request.auth_password = None
+                response = yield self.http_client.fetch(request)
+                echoed_headers = json_decode(response.body)
+                self.assertNotIn("Authorization", echoed_headers)
+                self.assertEqual(echoed_headers["X-Test"], "1")
 
     def test_header_types(self):
         # Header values may be passed as character or utf8 byte strings,
@@ -1311,6 +1394,20 @@ X-XSS-Protection: 1;
                     )
 
 
+class AsyncHTTPClientDefaultsTest(AsyncTestCase):
+    def test_disallowed_in_configure(self):
+        # With configure(), the error is raised when the shared instance
+        # is created, and the failed instance is not cached.
+        saved = AsyncHTTPClient._save_configuration()
+        try:
+            AsyncHTTPClient.configure(None, defaults=dict(auth_username="me"))
+            with self.assertRaises(ValueError):
+                AsyncHTTPClient()
+            self.assertNotIn(self.io_loop, AsyncHTTPClient._async_clients())
+        finally:
+            AsyncHTTPClient._restore_configuration(saved)
+
+
 class RequestProxyTest(TestCase):
     def test_request_set(self):
         proxy = _RequestProxy(
@@ -1449,13 +1546,25 @@ class SyncHTTPClientSubprocessTest(TestCase):
 
 class HTTPRequestTestCase(TestCase):
     def test_headers(self):
-        request = HTTPRequest("http://example.com", headers={"foo": "bar"})
-        self.assertEqual(request.headers, {"foo": "bar"})
+        headers = {"foo": "bar"}
+        request = HTTPRequest("http://example.com", headers=headers)
+        self.assertIsInstance(request.headers, HTTPHeaders)
+        self.assertEqual(dict(request.headers), {"Foo": "bar"})
+        # The caller's headers are copied, not used directly.
+        request.headers["baz"] = "qux"
+        self.assertEqual(headers, {"foo": "bar"})
 
     def test_headers_setter(self):
-        request = HTTPRequest("http://example.com")
-        request.headers = {"bar": "baz"}
-        self.assertEqual(request.headers, {"bar": "baz"})
+        for headers_type in [dict, HTTPHeaders]:
+            with self.subTest(headers_type=headers_type.__name__):
+                request = HTTPRequest("http://example.com")
+                headers = headers_type({"bar": "baz"})
+                request.headers = headers
+                self.assertIsInstance(request.headers, HTTPHeaders)
+                self.assertIsNot(request.headers, headers)
+                self.assertEqual(dict(request.headers), {"Bar": "baz"})
+                request.headers["qux"] = "1"
+                self.assertEqual(len(headers), 1)
 
     def test_null_headers_setter(self):
         request = HTTPRequest("http://example.com")
@@ -1477,6 +1586,54 @@ class HTTPRequestTestCase(TestCase):
         self.assertEqual(
             request.headers, {"If-Modified-Since": format_timestamp(http_date)}
         )
+
+    def test_if_modified_since_does_not_modify_headers(self):
+        http_date = datetime.datetime.now(datetime.UTC)
+        for headers_type in [dict, HTTPHeaders]:
+            with self.subTest(headers_type=headers_type.__name__):
+                headers = headers_type({"Foo": "bar"})
+                request = HTTPRequest(
+                    "http://example.com", headers=headers, if_modified_since=http_date
+                )
+                self.assertEqual(dict(headers), {"Foo": "bar"})
+                self.assertEqual(
+                    dict(request.headers),
+                    {"Foo": "bar", "If-Modified-Since": format_timestamp(http_date)},
+                )
+
+    def test_copy(self):
+        ssl_options = {"certfile": "a"}
+        callback = lambda chunk: None  # noqa: E731
+        for headers_type in [dict, HTTPHeaders]:
+            with self.subTest(headers_type=headers_type.__name__):
+                headers = headers_type({"Foo": "bar"})
+                request = HTTPRequest(
+                    "http://example.com",
+                    headers=headers,
+                    auth_username="me",
+                    ssl_options=ssl_options,
+                    streaming_callback=callback,
+                )
+                copied = request.copy()
+                self.assertIsNot(copied, request)
+                self.assertIsInstance(copied.headers, HTTPHeaders)
+                self.assertEqual(dict(copied.headers), {"Foo": "bar"})
+                self.assertEqual(copied.url, "http://example.com")
+                self.assertEqual(copied.auth_username, "me")
+                self.assertIs(copied.streaming_callback, callback)
+                self.assertEqual(copied.ssl_options, ssl_options)
+                copied.headers["Foo"] = "baz"
+                copied.ssl_options["certfile"] = "b"  # type: ignore
+                copied.auth_username = None
+                self.assertEqual(dict(request.headers), {"Foo": "bar"})
+                self.assertEqual(ssl_options, {"certfile": "a"})
+                self.assertEqual(request.auth_username, "me")
+
+    def test_copy_ssl_context(self):
+        # An SSLContext can't be copied; it is shared.
+        context = ssl.create_default_context()
+        request = HTTPRequest("https://example.com", ssl_options=context)
+        self.assertIs(request.copy().ssl_options, context)
 
     def test_if_modified_since_naive_deprecated(self):
         with ignore_deprecation():

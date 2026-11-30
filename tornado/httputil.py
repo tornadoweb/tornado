@@ -42,7 +42,14 @@ from tornado.escape import native_str, parse_qs_bytes, to_unicode, utf8
 from tornado.util import ObjectDict, unicode_type
 
 import typing
-from collections.abc import Awaitable, Generator, Iterable, Iterator, Mapping
+from collections.abc import (
+    Awaitable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from typing import (
     AnyStr,
 )
@@ -270,6 +277,9 @@ class HTTPHeaders(collections.abc.MutableMapping[str, str]):
         .. versionchanged:: 6.6.1
            Parsing of header lines terminated by LF without CR will be removed in Tornado 6.7
            instead of 7.0 as previously documented.
+
+        .. versionchanged:: 6.7
+           The removal of LF-only line endings has been postponed back to Tornado 7.0.
         """
         if m := re.search(r"\r?\n$", line):
             # RFC 9112 section 2.2: a recipient MAY recognize a single LF as a line
@@ -1551,3 +1561,27 @@ def parse_cookie(cookie: str) -> dict[str, str]:
             # unquote using Python's algorithm.
             cookiedict[key] = _unquote_cookie(val)
     return cookiedict
+
+
+def _decompress_encodings(
+    decompress: bool | Collection[str] | None,
+    default: Collection[str],
+    supported: Collection[str],
+) -> frozenset[str]:
+    """Returns the set of content-codings to decode.
+
+    Interprets an option like ``HTTPRequest.decompress_response`` or
+    ``HTTPServer``'s ``decompress_request`` for an implementation that
+    decodes ``supported`` and enables ``default`` when the option is True.
+    """
+    if decompress is True:
+        encodings: Collection[str] = default
+    elif not decompress:
+        return frozenset()
+    elif isinstance(decompress, (str, bytes)):
+        raise TypeError(
+            "expected a bool or a collection of strings, not %r" % (decompress,)
+        )
+    else:
+        encodings = decompress
+    return frozenset(e.lower() for e in encodings) & frozenset(supported)
