@@ -307,6 +307,12 @@ Type annotation changes
   response no longer makes the client send the request body again. Previously each
   ``100 Continue`` re-ran the ``body_producer`` and wrote the body (and, for chunked
   bodies, the final chunk) again; with a ``Content-Length`` the request failed instead.
+- When a redirect changes the request method to ``GET`` (a 303 redirect, or a 301 or 302
+  redirect of a ``POST``), the ``body_producer`` is no longer used for the new request, and
+  it no longer has an ``Expect: 100-continue`` header. Previously a request with a
+  ``body_producer`` failed with ``ValueError`` on such a redirect, or with
+  ``allow_nonstandard_methods=True`` sent the body again, unframed, after the ``GET``
+  request's headers. This fix is also in 6.6.2.
 
 `tornado.tcpclient`
 ~~~~~~~~~~~~~~~~~~~
