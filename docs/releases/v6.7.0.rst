@@ -206,6 +206,11 @@ Type annotation changes
   when the server is going to close the connection anyway.
 - Server connections are now closed when the server's request loop is cancelled (for
   example, at shutdown) instead of being left open.
+- When ``decompress_request`` is enabled, a limit set with
+  `.HTTP1Connection.set_max_body_size` now applies to the decompressed size of a gzipped
+  request body. Previously the decompressed size was checked against the server's
+  ``max_body_size`` instead, so lowering the limit for a streaming handler did not limit the
+  decompressed body, and raising it still rejected gzipped bodies over the server's limit.
 
 `tornado.httpserver`
 ~~~~~~~~~~~~~~~~~~~~

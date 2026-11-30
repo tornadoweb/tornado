@@ -227,8 +227,11 @@ class HTTP1Connection(httputil.HTTPConnection):
         been read. The result is true if the stream is still open.
         """
         if "gzip" in self.params._decompress_encodings:
+            # The limit is read when data arrives, not now, because the
+            # delegate may change it with set_max_body_size() in
+            # headers_received.
             delegate = _GzipMessageDelegate(
-                delegate, self.params.chunk_size, self._max_body_size
+                delegate, self.params.chunk_size, lambda: self._max_body_size
             )
         return self._read_message(delegate)
 
@@ -965,11 +968,11 @@ class _GzipMessageDelegate(httputil.HTTPMessageDelegate):
         self,
         delegate: httputil.HTTPMessageDelegate,
         chunk_size: int,
-        max_body_size: int,
+        get_max_body_size: Callable[[], int],
     ) -> None:
         self._delegate = delegate
         self._chunk_size = chunk_size
-        self._max_body_size = max_body_size
+        self._get_max_body_size = get_max_body_size
         self._decompressed_body_size = 0
         self._decompressor: GzipDecompressor | None = None
 
@@ -999,7 +1002,7 @@ class _GzipMessageDelegate(httputil.HTTPMessageDelegate):
                     raise httputil.HTTPInputError("invalid gzip data: %s" % e)
                 if decompressed:
                     self._decompressed_body_size += len(decompressed)
-                    if self._decompressed_body_size > self._max_body_size:
+                    if self._decompressed_body_size > self._get_max_body_size():
                         raise httputil.HTTPInputError("decompressed body too large")
                     ret = self._delegate.data_received(decompressed)
                     if ret is not None:
