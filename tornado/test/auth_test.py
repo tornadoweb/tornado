@@ -3,6 +3,7 @@
 # and ensure that it doesn't blow up (e.g. with unicode/bytes issues in
 # python 3)
 
+import urllib.parse
 from unittest import mock
 
 from tornado import gen
@@ -103,6 +104,38 @@ class OAuth1ClientLoginCoroutineHandler(OAuth1ClientLoginHandler):
                 self.write("got exception: %s" % e)
         else:
             yield self.authorize_redirect()
+
+
+class OAuth1ClientCallbackHandler(RequestHandler, OAuthMixin):
+    """Calls authorize_redirect with the callback_uri given in the "cb" argument."""
+
+    def initialize(self, test):
+        self._OAUTH_REQUEST_TOKEN_URL = test.get_url(
+            "/oauth1/server/request_token_recording"
+        )
+        self._OAUTH_AUTHORIZE_URL = test.get_url("/oauth1/server/authorize")
+
+    def _oauth_consumer_token(self):
+        return dict(key="asdf", secret="qwer")
+
+    async def get(self):
+        try:
+            await self.authorize_redirect(
+                callback_uri=self.get_argument("cb", None),
+                http_client=self.settings["http_client"],
+            )
+        except ValueError as e:
+            self.set_status(400)
+            self.finish("ValueError: %s" % e)
+
+
+class OAuth1ServerRecordingRequestTokenHandler(RequestHandler):
+    def initialize(self, test):
+        self.test = test
+
+    def get(self):
+        self.test.received_callbacks.append(self.get_argument("oauth_callback", None))
+        self.write("oauth_token=zxcv&oauth_token_secret=1234")
 
 
 class OAuth1ClientRequestParametersHandler(RequestHandler, OAuthMixin):
@@ -222,6 +255,27 @@ class TwitterClientLoginGenCoroutineHandler(TwitterClientHandler):
             # New style: with @gen.coroutine the result must be yielded
             # or else the request will be auto-finished too soon.
             yield self.authorize_redirect()
+
+
+class TwitterClientCallbackHandler(TwitterClientHandler):
+    """Calls authenticate_redirect or authorize_redirect with the "cb" argument."""
+
+    def initialize(self, test):
+        super().initialize(test)
+        self._OAUTH_REQUEST_TOKEN_URL = test.get_url(
+            "/oauth1/server/request_token_recording"
+        )
+
+    async def get(self):
+        cb = self.get_argument("cb")
+        try:
+            if self.get_argument("method") == "authenticate":
+                await self.authenticate_redirect(callback_uri=cb)
+            else:
+                await self.authorize_redirect(callback_uri=cb)
+        except ValueError as e:
+            self.set_status(400)
+            self.finish("ValueError: %s" % e)
 
 
 class TwitterClientShowUserHandler(TwitterClientHandler):
@@ -359,6 +413,21 @@ class AuthTest(AsyncHTTPTestCase):
                 ),
                 # simulated servers
                 ("/oauth1/server/request_token", OAuth1ServerRequestTokenHandler),
+                (
+                    "/oauth10a/client/callback",
+                    OAuth1ClientCallbackHandler,
+                    dict(test=self),
+                ),
+                (
+                    "/twitter/client/callback",
+                    TwitterClientCallbackHandler,
+                    dict(test=self),
+                ),
+                (
+                    "/oauth1/server/request_token_recording",
+                    OAuth1ServerRecordingRequestTokenHandler,
+                    dict(test=self),
+                ),
                 ("/oauth1/server/access_token", OAuth1ServerAccessTokenHandler),
                 ("/facebook/server/access_token", FacebookServerAccessTokenHandler),
                 ("/facebook/server/me", FacebookServerMeHandler),
@@ -457,6 +526,119 @@ class AuthTest(AsyncHTTPTestCase):
             headers={"Cookie": "_oauth_request_token=enhjdg==|MTIzNA=="},
         )
         self.assertEqual(response.code, 503)
+
+    def fetch_callback(self, path, cb, host=None):
+        self.received_callbacks = []
+        url = path + ("&" if "?" in path else "?")
+        url += urllib.parse.urlencode(dict(cb=cb))
+        headers = {"Host": host} if host else {}
+        return self.fetch(url, headers=headers, follow_redirects=False)
+
+    # Relative callback URIs used to be resolved against the Host header,
+    # which let an attacker get a request token whose callback pointed to
+    # their own host.
+    relative_callbacks = [
+        "/login",
+        "login",
+        "?next=/",
+        "//attacker.example/login",
+        "http:/login",
+        "HTTP:/login",
+        "https:///login",
+        " /login",
+    ]
+
+    def test_oauth10a_relative_callback_rejected(self):
+        for cb in self.relative_callbacks:
+            for host in [None, "attacker.example"]:
+                with self.subTest(cb=cb, host=host):
+                    response = self.fetch_callback(
+                        "/oauth10a/client/callback", cb, host
+                    )
+                    self.assertEqual(response.code, 400)
+                    self.assertIn(b"ValueError", response.body)
+                    # Rejected before the request token is fetched.
+                    self.assertEqual(self.received_callbacks, [])
+                    self.assertNotIn("Set-Cookie", response.headers)
+
+    def test_twitter_relative_callback_rejected(self):
+        for method in ["authenticate", "authorize"]:
+            for cb in self.relative_callbacks:
+                with self.subTest(method=method, cb=cb):
+                    response = self.fetch_callback(
+                        "/twitter/client/callback?method=" + method,
+                        cb,
+                        "attacker.example",
+                    )
+                    self.assertEqual(response.code, 400)
+                    self.assertEqual(self.received_callbacks, [])
+
+    absolute_callbacks = [
+        "http://www.example.com/login",
+        "https://www.example.com/auth/login?next=%2F&a=b",
+        "https://www.example.com:8443/login",
+        "HTTPS://www.example.com/login",
+        "myapp://callback",
+        "urn:example:callback",
+    ]
+
+    def test_oauth10a_absolute_callback(self):
+        for cb in self.absolute_callbacks:
+            for host in [None, "attacker.example"]:
+                with self.subTest(cb=cb, host=host):
+                    response = self.fetch_callback(
+                        "/oauth10a/client/callback", cb, host
+                    )
+                    self.assertEqual(response.code, 302)
+                    # Signed into the request token unchanged, whatever
+                    # the Host header says.
+                    self.assertEqual(self.received_callbacks, [cb])
+                    location = urllib.parse.urlsplit(response.headers["Location"])
+                    self.assertEqual(location.path, "/oauth1/server/authorize")
+                    self.assertEqual(
+                        urllib.parse.parse_qs(location.query),
+                        dict(oauth_token=["zxcv"], oauth_callback=[cb]),
+                    )
+
+    def test_twitter_absolute_callback(self):
+        cb = "https://www.example.com/auth/twitter"
+        for method in ["authenticate", "authorize"]:
+            with self.subTest(method=method):
+                response = self.fetch_callback(
+                    "/twitter/client/callback?method=" + method,
+                    cb,
+                    "attacker.example",
+                )
+                self.assertEqual(response.code, 302)
+                self.assertEqual(self.received_callbacks, [cb])
+
+    def test_oauth10a_oob_callback(self):
+        response = self.fetch_callback("/oauth10a/client/callback", "oob")
+        self.assertEqual(response.code, 200)
+        self.assertEqual(self.received_callbacks, ["oob"])
+        self.assertTrue(
+            response.body.endswith(b"/oauth1/server/authorize?oauth_token=zxcv")
+        )
+
+    def test_oauth10a_omitted_callback(self):
+        for cb in [None, ""]:
+            with self.subTest(cb=cb):
+                self.received_callbacks = []
+                path = "/oauth10a/client/callback"
+                if cb is not None:
+                    path += "?cb="
+                response = self.fetch(
+                    path,
+                    headers={"Host": "attacker.example"},
+                    follow_redirects=False,
+                )
+                self.assertEqual(response.code, 302)
+                self.assertEqual(self.received_callbacks, [None])
+                self.assertTrue(
+                    response.headers["Location"].endswith(
+                        "/oauth1/server/authorize?oauth_token=zxcv"
+                    )
+                )
 
     def test_oauth2_redirect(self):
         response = self.fetch("/oauth2/client/login", follow_redirects=False)
