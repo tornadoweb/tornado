@@ -64,6 +64,15 @@ Backwards-incompatible changes
     (This change is also in Tornado 6.6.2.)
 
 - ``tornado.auth.OpenIdMixin`` has been removed (it was deprecated in Tornado 6.6).
+- `.OAuthMixin.authorize_redirect` and `.TwitterMixin.authenticate_redirect` now raise
+  `ValueError` if ``callback_uri`` is a relative URL (including a scheme-relative one
+  such as ``//example.com/login``) with OAuth 1.0a. A relative callback was resolved
+  against the request's ``Host`` header, which the client chooses, so an attacker could
+  get a request token whose callback pointed to their own site and, with a provider that
+  accepts the callback given in the request, log in to the application as the user who
+  approved it. Pass the full URL of your callback handler, built from your application's
+  configuration. Absolute URLs, ``"oob"``, and omitting ``callback_uri`` work as before.
+  (This change is also in Tornado 6.6.2.)
 - `.HTTPServer`'s new ``header_timeout`` defaults to 60 seconds. Previously a client could
   take up to ``idle_connection_timeout`` (one hour by default) to send its headers.
   Applications that expect very slow clients can raise it.

@@ -36,12 +36,15 @@ elsewhere:
 """
 
 import http.cookies
+import io
 import logging
 import os
 import socket
 import typing
 from collections.abc import Callable
 
+from tornado.auth import OAuthMixin
+from tornado.httpclient import HTTPRequest, HTTPResponse
 from tornado.httpserver import HTTPServer
 from tornado.httputil import HTTPHeaders
 from tornado.iostream import IOStream, StreamClosedError
@@ -498,6 +501,18 @@ CASES: list[Case] = [
         request("POST", "/echo", "Content-Length: 2,\xa02\r\n") + b"ok",
         400,
     ),
+    # 6.6.2: a relative OAuth 1.0a callback_uri was resolved against the
+    # Host header, so a forged Host got a request token whose callback (and
+    # so the verifier the provider sends to it) pointed to the attacker.
+    Case(
+        "6.6.2",
+        "oauth1 relative callback with forged host",
+        b"GET /oauth1 HTTP/1.1\r\nHost: attacker.example\r\n"
+        b"Connection: close\r\n\r\n",
+        400,
+        forbidden=b"attacker.example",
+        app="oauth",
+    ),
 ]
 
 
@@ -651,6 +666,33 @@ class EchoWebSocket(WebSocketHandler):
         self.write_message(message, binary=isinstance(message, bytes))
 
 
+class _FakeOAuthClient:
+    # Answers the request-token fetch without a network round trip.
+    async def fetch(self, url: str, **kwargs: typing.Any) -> HTTPResponse:
+        return HTTPResponse(
+            HTTPRequest(url),
+            200,
+            buffer=io.BytesIO(b"oauth_token=a&oauth_token_secret=b"),
+        )
+
+
+class OAuth1Handler(RequestHandler, OAuthMixin):
+    _OAUTH_REQUEST_TOKEN_URL = "https://provider.example/request_token"
+    _OAUTH_AUTHORIZE_URL = "https://provider.example/authorize"
+
+    def _oauth_consumer_token(self) -> dict[str, typing.Any]:
+        return dict(key="k", secret="s")
+
+    def get_auth_http_client(self) -> typing.Any:
+        return _FakeOAuthClient()
+
+    async def get(self) -> None:
+        try:
+            await self.authorize_redirect(callback_uri="/oauth1/callback")
+        except ValueError:
+            self.send_error(400)
+
+
 class LogCapture(logging.Handler):
     """Collects the records of the ``tornado`` loggers, keeping them out of
     the test runner's output and its count of unexpected logs."""
@@ -706,6 +748,7 @@ class SecurityCorpusTest(AsyncTestCase):
                 {},
             ),
             "large_headers": (Application(handlers), {"max_header_size": 1 << 20}),
+            "oauth": (Application([("/oauth1", OAuth1Handler)]), {}),
             "static_url": (
                 Application(
                     [("/static_url", StaticURLHandler)], static_path=static_path
