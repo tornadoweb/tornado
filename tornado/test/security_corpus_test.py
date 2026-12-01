@@ -24,6 +24,9 @@ elsewhere:
 * `.StaticFileHandler` and symlinks outside the static root (6.5.9,
   web_test.py), which needs files on disk.
 * `.OpenIDMixin` response parsing (6.5.6, auth_test.py).
+* `.linkify` running time on hyphenated text (6.6.2,
+  ``test_linkify_scaling`` in escape_test.py), which applications reach
+  only by passing user input to `.linkify`.
 """
 
 import http.cookies
