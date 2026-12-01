@@ -178,6 +178,17 @@ Type annotation changes
   are converted).
 - Debug messages from libcurl that are not valid UTF-8 no longer cause errors.
 
+`tornado.escape`
+~~~~~~~~~~~~~~~~
+
+- `.linkify` no longer takes quadratic time on text with long runs of hyphenated words,
+  which could block the event loop for seconds in applications that pass it user input.
+  As a result, protocols longer than 32 characters are no longer linkified (even if they
+  are in ``permitted_protocols``), and text after a word of more than 32 letters, digits,
+  hyphens or underscores followed by a colon (previously treated as an unknown protocol and
+  left alone) may now be linkified, such as a ``www.`` or ``http://`` URL inside it or
+  after a long run of hyphens. This fix is also in 6.6.2.
+
 `tornado.httpclient`
 ~~~~~~~~~~~~~~~~~~~~
 

@@ -30,6 +30,9 @@ elsewhere:
 * Redirects to unsupported URL schemes hanging ``SimpleAsyncHTTPClient``
   (6.6.1, ``test_redirect_unsupported_scheme`` in
   simple_httpclient_test.py).
+* `.linkify` running time on hyphenated text (6.6.2,
+  ``test_linkify_scaling`` in escape_test.py), which applications reach
+  only by passing user input to `.linkify`.
 """
 
 import http.cookies
