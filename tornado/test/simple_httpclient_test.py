@@ -25,7 +25,7 @@ from contextlib import closing
 
 from tornado import gen, version
 from tornado.concurrent import Future
-from tornado.escape import to_unicode, utf8
+from tornado.escape import json_decode, to_unicode, utf8
 from tornado.httpclient import AsyncHTTPClient, HTTPResponse
 from tornado.httpserver import HTTPServer
 from tornado.http1connection import _MAX_1XX_RESPONSES
@@ -1133,6 +1133,190 @@ class HostnameMappingTestCase(AsyncHTTPTestCase):
         response.rethrow()
         self.assertEqual(response.effective_url, "http://[::1]:8000/hello")
         self.assertEqual(response.body, b"Hello world!")
+
+
+class ClientCertHandler(RequestHandler):
+    def get(self):
+        self._respond()
+
+    def post(self):
+        self._respond()
+
+    def _respond(self):
+        cert = self.request.get_ssl_certificate()
+        self.write(
+            dict(
+                host=self.request.host,
+                has_cert=bool(cert),
+                body=to_unicode(self.request.body),
+            )
+        )
+
+
+class ClientCertRedirectTestCase(AsyncHTTPSTestCase):
+    # A TLS client certificate is not sent to another origin after a
+    # redirect, like the Authorization header and auth_username. Two
+    # hostnames are mapped to the same test server, which asks for (but
+    # does not require) a client certificate and reports whether it got one.
+    module_dir = os.path.dirname(__file__)
+    cert = os.path.join(module_dir, "test.crt")
+    key = os.path.join(module_dir, "test.key")
+
+    def get_app(self):
+        return Application(
+            [
+                url("/cert", ClientCertHandler),
+                url("/redirect", httpclient_test.RedirectHandler),
+            ]
+        )
+
+    def get_ssl_options(self):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(self.cert, self.key)
+        ctx.load_verify_locations(self.cert)
+        ctx.verify_mode = ssl.CERT_OPTIONAL
+        return ctx
+
+    def get_http_client(self):
+        return self.make_client()
+
+    def make_client(self, **defaults):
+        port = self.get_http_port()
+        return SimpleAsyncHTTPClient(
+            force_instance=True,
+            hostname_mapping={
+                ("a.example.com", 443): ("127.0.0.1", port),
+                ("b.example.com", 443): ("127.0.0.1", port),
+                ("a.example.com", 8443): ("127.0.0.1", port),
+            },
+            defaults=dict(validate_cert=False, **defaults),
+        )
+
+    def redirect_url(self, target, status=302, origin="a.example.com"):
+        return f"https://{origin}/redirect?" + urllib.parse.urlencode(
+            dict(url=target, status=status)
+        )
+
+    def fetch_json(self, url, client=None, **kwargs):
+        client = client or self.http_client
+        response = self.io_loop.run_sync(lambda: client.fetch(url, **kwargs))
+        return json_decode(response.body)
+
+    def cert_kwargs(self):
+        return dict(client_cert=self.cert, client_key=self.key)
+
+    def test_direct(self):
+        # Both hostnames accept the certificate when it is sent directly.
+        for host in ["a.example.com", "b.example.com"]:
+            result = self.fetch_json(f"https://{host}/cert", **self.cert_kwargs())
+            self.assertTrue(result["has_cert"], host)
+        result = self.fetch_json("https://b.example.com/cert")
+        self.assertFalse(result["has_cert"])
+
+    def test_same_origin_redirect_keeps_cert(self):
+        result = self.fetch_json(
+            self.redirect_url("https://a.example.com/cert"), **self.cert_kwargs()
+        )
+        self.assertEqual(result["host"], "a.example.com")
+        self.assertTrue(result["has_cert"])
+
+    def test_relative_redirect_keeps_cert(self):
+        result = self.fetch_json(self.redirect_url("/cert"), **self.cert_kwargs())
+        self.assertEqual(result["host"], "a.example.com")
+        self.assertTrue(result["has_cert"])
+
+    def test_cross_origin_redirect_drops_cert(self):
+        result = self.fetch_json(
+            self.redirect_url("https://b.example.com/cert"), **self.cert_kwargs()
+        )
+        self.assertEqual(result["host"], "b.example.com")
+        self.assertFalse(result["has_cert"])
+
+    def test_other_port_drops_cert(self):
+        # The port is part of the origin.
+        result = self.fetch_json(
+            self.redirect_url("https://a.example.com:8443/cert"), **self.cert_kwargs()
+        )
+        self.assertFalse(result["has_cert"])
+
+    def test_cross_origin_307_drops_cert(self):
+        # The body is still sent (as it is for other credentials), but
+        # without the certificate.
+        result = self.fetch_json(
+            self.redirect_url("https://b.example.com/cert", status=307),
+            method="POST",
+            body="action=rotate",
+            **self.cert_kwargs(),
+        )
+        self.assertEqual(result["host"], "b.example.com")
+        self.assertEqual(result["body"], "action=rotate")
+        self.assertFalse(result["has_cert"])
+
+    def test_cert_not_restored_on_return(self):
+        # Once dropped, the certificate stays off for the rest of the
+        # redirect chain, even on a later hop back to the original origin.
+        url = self.redirect_url(
+            self.redirect_url("https://a.example.com/cert"), origin="b.example.com"
+        )
+        result = self.fetch_json(self.redirect_url(url), **self.cert_kwargs())
+        self.assertEqual(result["host"], "a.example.com")
+        self.assertFalse(result["has_cert"])
+
+    def test_ssl_options_dict(self):
+        ssl_options = dict(
+            certfile=self.cert, keyfile=self.key, cert_reqs=ssl.CERT_NONE
+        )
+        result = self.fetch_json(
+            self.redirect_url("https://a.example.com/cert"), ssl_options=ssl_options
+        )
+        self.assertTrue(result["has_cert"])
+        result = self.fetch_json(
+            self.redirect_url("https://b.example.com/cert"), ssl_options=ssl_options
+        )
+        self.assertFalse(result["has_cert"])
+        # The caller's dict is not modified.
+        self.assertEqual(ssl_options["certfile"], self.cert)
+
+    def test_ssl_options_context_unchanged(self):
+        # A certificate loaded into an SSLContext cannot be removed, so the
+        # context is used as-is (as documented). Applications that need
+        # control over this can set follow_redirects=False.
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.load_cert_chain(self.cert, self.key)
+        result = self.fetch_json(
+            self.redirect_url("https://b.example.com/cert"), ssl_options=ctx
+        )
+        self.assertTrue(result["has_cert"])
+
+    def test_client_defaults(self):
+        client = self.make_client(**self.cert_kwargs())
+        with closing(client):
+            result = self.fetch_json(
+                self.redirect_url("https://a.example.com/cert"), client=client
+            )
+            self.assertTrue(result["has_cert"])
+            result = self.fetch_json(
+                self.redirect_url("https://b.example.com/cert"), client=client
+            )
+            self.assertFalse(result["has_cert"])
+
+    def test_client_defaults_ssl_options_dict(self):
+        client = self.make_client(
+            ssl_options=dict(
+                certfile=self.cert, keyfile=self.key, cert_reqs=ssl.CERT_NONE
+            )
+        )
+        with closing(client):
+            result = self.fetch_json(
+                self.redirect_url("https://a.example.com/cert"), client=client
+            )
+            self.assertTrue(result["has_cert"])
+            result = self.fetch_json(
+                self.redirect_url("https://b.example.com/cert"), client=client
+            )
+            self.assertFalse(result["has_cert"])
 
 
 class ResolveTimeoutTestCase(AsyncHTTPTestCase):
