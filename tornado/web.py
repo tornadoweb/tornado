@@ -2378,6 +2378,10 @@ class Application(ReversibleRouter):
             self.transforms = transforms
         self.default_host = default_host
         self.settings = settings
+        if isinstance(settings.get("trusted_origins"), (str, bytes)):
+            # A string would be searched as a substring, so that
+            # "https://example.com" would also trust "https://example.co".
+            raise TypeError("trusted_origins must be a list of origins, not a string")
         self.ui_modules = {
             "linkify": _linkify,
             "xsrf_form_html": _xsrf_form_html,
