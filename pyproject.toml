@@ -1,5 +1,9 @@
 [build-system]
-requires = ["setuptools"]
+requires = [
+    "setuptools",
+    # 84.2 is needed to build abi3t (free-threaded stable ABI) wheels.
+    'setuptools>=84.2; python_version >= "3.15"',
+]
 build-backend = "setuptools.build_meta"
 
 [tool.black]
@@ -11,11 +15,16 @@ target-version = ['py311']
 
 [tool.cibuildwheel]
 # [[[cog
-#    versions = [f"cp3{m}*" for m in range(int(min_python_minor), int(max_python_minor) + 1)]
+#    # The development version of Python is excluded: cibuildwheel rejects
+#    # selectors that only match prerelease versions unless the
+#    # cpython-prerelease group is enabled, and release wheels should not be
+#    # built against a prerelease anyway.
+#    versions = [f"cp3{m}*" for m in range(int(min_python_minor), int(max_python_minor) + 1)
+#                if m != int(dev_python_minor)]
 #    versions += ["cp314t*"]
 #    cog.outl(f"build = \"{" ".join(versions)}\"")
 # ]]]
-build = "cp311* cp312* cp313* cp314* cp315* cp316* cp314t*"
+build = "cp311* cp312* cp313* cp314* cp315* cp314t*"
 #[[[end]]]
 test-command = "python -m tornado.test"
 
@@ -38,3 +47,14 @@ select = "*-macosx_universal2"
 # cibuildwheel doesn't support per-arch test commands, so check the architecture
 # in the shell and treat x86_64 like the other emulated architectures.
 test-command = 'if [ "$(uname -m)" = "x86_64" ]; then python -m tornado.test tornado.test.websocket_test; else python -m tornado.test; fi'
+
+[[tool.cibuildwheel.overrides]]
+select = "cp3*t-*"
+# Free-threaded builds on Python 3.15+ produce abi3t wheels (see setup.py),
+# which abi3audit 0.0.26 does not understand: it reports the
+# PyModExport_speedups entry point (required for abi3t, PEP 793) as a
+# non-abi3 symbol and fails the build. Builds before 3.15 produce
+# version-specific wheels, which are never audited anyway. The headers enforce
+# the abi3t API at compile time, and the GIL-enabled abi3 wheels are still
+# audited.
+audit-command = ""

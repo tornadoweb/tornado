@@ -18,7 +18,20 @@
 import os
 import platform
 import setuptools
+import sys
 import sysconfig
+
+
+def setuptools_supports_abi3t():
+    # setuptools 84.2.0 added support for the free-threaded stable ABI
+    # (abi3t): earlier versions refuse py_limited_api on free-threaded builds.
+    # pyproject.toml requires a new enough version, but builds that bypass
+    # build isolation may use whatever is installed.
+    try:
+        version = tuple(int(x) for x in setuptools.__version__.split(".")[:2])
+    except ValueError:
+        return False
+    return version >= (84, 2)
 
 
 kwargs = {}
@@ -37,9 +50,7 @@ if (
     and os.environ.get("TORNADO_EXTENSION") != "0"
 ):
 
-    can_use_limited_api = not sysconfig.get_config_var("Py_GIL_DISABLED")
-
-    if can_use_limited_api:
+    if not sysconfig.get_config_var("Py_GIL_DISABLED"):
         # [[[cog
         #   cog.out(f"define_macros = [(\"Py_LIMITED_API\", ")
         #   cog.out(f"\"0x03{int(min_python_minor):02x}0000\"")
@@ -49,7 +60,15 @@ if (
         define_macros = [("Py_LIMITED_API", "0x030b0000")]
         bdist_wheel_options = {"py_limited_api": "cp311"}
         # [[[end]]]
+    elif sys.version_info >= (3, 15) and setuptools_supports_abi3t():
+        # Free-threaded builds have their own stable ABI (abi3t, PEP 803)
+        # starting in Python 3.15. Defining Py_LIMITED_API on a free-threaded
+        # build selects it; 3.15 is the oldest version it can target.
+        define_macros = [("Py_LIMITED_API", "0x030f0000")]
+        bdist_wheel_options = {"py_limited_api": "cp315"}
     else:
+        # Free-threaded builds before 3.15 (or with a setuptools too old to
+        # tag abi3t wheels) use the version-specific ABI.
         define_macros = []
         bdist_wheel_options = {}
 
@@ -64,7 +83,7 @@ if (
             optional=os.environ.get("TORNADO_EXTENSION") != "1",
             # Use the stable ABI so our wheels are compatible across python
             # versions.
-            py_limited_api=can_use_limited_api,
+            py_limited_api=bool(define_macros),
             define_macros=define_macros,
         )
     ]
