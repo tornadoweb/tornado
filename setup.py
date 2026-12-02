@@ -136,7 +136,6 @@ setuptools.setup(
         " originally developed at FriendFeed."
     ),
     classifiers=[
-        "License :: OSI Approved :: Apache Software License",
         "Programming Language :: Python :: 3",
         # [[[cog
         #   for minor in range(int(min_python_minor), int(max_python_minor) + 1):
