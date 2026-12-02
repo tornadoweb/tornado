@@ -71,8 +71,9 @@ Backwards-incompatible changes
   get a request token whose callback pointed to their own site and, with a provider that
   accepts the callback given in the request, log in to the application as the user who
   approved it. Pass the full URL of your callback handler, built from your application's
-  configuration. Absolute URLs, ``"oob"``, and omitting ``callback_uri`` work as before.
-  (This change is also in Tornado 6.6.2.)
+  configuration (not from the request, so not ``self.request.full_url()``). Absolute URLs,
+  ``"oob"``, and omitting ``callback_uri`` work as before. (This change is also in Tornado
+  6.6.2.) `GHSA-qg25-9j46-q7p4 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-qg25-9j46-q7p4>`_.
 - `.HTTPServer`'s new ``header_timeout`` defaults to 60 seconds. Previously a client could
   take up to ``idle_connection_timeout`` (one hour by default) to send its headers.
   Applications that expect very slow clients can raise it.
@@ -197,6 +198,7 @@ Type annotation changes
   hyphens or underscores followed by a colon (previously treated as an unknown protocol and
   left alone) may now be linkified, such as a ``www.`` or ``http://`` URL inside it or
   after a long run of hyphens. This fix is also in 6.6.2.
+  `GHSA-f7gj-7hhr-3588 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-f7gj-7hhr-3588>`_.
 
 `tornado.httpclient`
 ~~~~~~~~~~~~~~~~~~~~
@@ -333,6 +335,7 @@ Type annotation changes
   ``body_producer`` failed with ``ValueError`` on such a redirect, or with
   ``allow_nonstandard_methods=True`` sent the body again, unframed, after the ``GET``
   request's headers. This fix is also in 6.6.2.
+  `GHSA-hgp3-38vh-pv72 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-hgp3-38vh-pv72>`_.
 
 `tornado.tcpclient`
 ~~~~~~~~~~~~~~~~~~~

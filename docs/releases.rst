@@ -5,6 +5,7 @@ Release notes
    :maxdepth: 2
 
    releases/v6.7.0
+   releases/v6.6.2
    releases/v6.6.1
    releases/v6.6.0
    releases/v6.5.10
