@@ -289,7 +289,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.1
         name: Install uv
       - name: Run zizmor
         run: uvx zizmor .github/workflows
@@ -332,7 +332,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.1
         name: Install uv
       - name: Run cog
         run: maint/scripts/runcog.sh
