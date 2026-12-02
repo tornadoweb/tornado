@@ -1,0 +1,26 @@
+# Keep the versions of GitHub Actions used in our workflows up to date.
+# Note that Dependabot only sees `uses:` references; anything installed with
+# pip (e.g. tox, which is constrained by requirements.txt) is not covered here.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    # "/" covers .github/workflows.
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # Wait a week after a release before proposing it, so that a broken or
+    # compromised release has a chance to be noticed and pulled first.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"
+    groups:
+      # Batch updates into at most two PRs per month. Major versions are kept
+      # separate so that one breaking change doesn't hold up the others.
+      actions:
+        update-types:
+          - "minor"
+          - "patch"
+      actions-major:
+        update-types:
+          - "major"
