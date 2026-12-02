@@ -9,6 +9,8 @@ General changes
 
 - Python 3.16 is now tested in CI, with preliminary support (it is still in development
   upstream).
+- Wheels for the free-threaded build of Python 3.15 now use the free-threaded stable ABI
+  (``abi3t``), so they will also work on later free-threaded Python versions.
 - Performance on Windows is much better with the default ``ProactorEventLoop``. The
   selector thread that Tornado uses on that event loop now makes far fewer round trips
   between threads; a stream round trip went from about 208µs to 64µs and bulk transfers

@@ -85,6 +85,30 @@ static PyMethodDef methods[] = {
     {"websocket_mask", (PyCFunction)(void (*)(void))websocket_mask, METH_FASTCALL, ""},
     {NULL, NULL, 0, NULL}};
 
+#if defined(Py_LIMITED_API) && Py_LIMITED_API + 0 >= 0x030f0000
+// Limited API 3.15+ (PEP 793/820): export a slots array via PyModExport_*.
+// This is required for the free-threaded stable ABI (abi3t), in which
+// PyModuleDef is not available (PEP 803).
+PyABIInfo_VAR(abi_info);
+
+static PySlot module_slots[] = {
+    PySlot_STATIC_DATA(Py_mod_abi, &abi_info),
+    PySlot_STATIC_DATA(Py_mod_name, "speedups"),
+    PySlot_STATIC_DATA(Py_mod_methods, methods),
+    PySlot_FUNC(Py_mod_exec, speedups_exec),
+    PySlot_DATA(Py_mod_multiple_interpreters, Py_MOD_PER_INTERPRETER_GIL_SUPPORTED),
+    PySlot_DATA(Py_mod_gil, Py_MOD_GIL_NOT_USED),
+    PySlot_END,
+};
+
+PyMODEXPORT_FUNC
+PyModExport_speedups(void)
+{
+    return module_slots;
+}
+
+#else
+
 static PyModuleDef_Slot slots[] = {
     {Py_mod_exec, speedups_exec},
 #if (!defined(Py_LIMITED_API) && PY_VERSION_HEX >= 0x030c0000) || Py_LIMITED_API >= 0x030c0000
@@ -109,3 +133,5 @@ PyInit_speedups(void)
 {
     return PyModuleDef_Init(&speedupsmodule);
 }
+
+#endif
