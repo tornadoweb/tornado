@@ -479,21 +479,35 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
 
     def _get_ssl_options(self, scheme: str) -> None | dict[str, Any] | ssl.SSLContext:
         if scheme == "https":
-            if self.request.ssl_options is not None:
-                return self.request.ssl_options
+            client_cert = self.request.client_cert
+            client_key = self.request.client_key
+            ssl_options = self.request.ssl_options
+            if getattr(self.request, "_omit_client_cert", False):
+                # After a cross-origin redirect (see finish()). An
+                # SSLContext is used as-is: a certificate loaded into it
+                # cannot be removed.
+                client_cert = client_key = None
+                if isinstance(ssl_options, dict):
+                    ssl_options = {
+                        k: v
+                        for k, v in ssl_options.items()
+                        if k not in ("certfile", "keyfile")
+                    }
+            if ssl_options is not None:
+                return ssl_options
             # If we are using the defaults, don't construct a
             # new SSLContext.
             if (
                 self.request.validate_cert
                 and self.request.ca_certs is None
-                and self.request.client_cert is None
-                and self.request.client_key is None
+                and client_cert is None
+                and client_key is None
             ):
                 return _client_ssl_defaults()
             if (
                 not self.request.validate_cert
-                and self.request.client_cert is None
-                and self.request.client_key is None
+                and client_cert is None
+                and client_key is None
             ):
                 # ca_certs is irrelevant when we're not validating.
                 return _client_ssl_noverify()
@@ -503,10 +517,8 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
             if not self.request.validate_cert:
                 ssl_ctx.check_hostname = False
                 ssl_ctx.verify_mode = ssl.CERT_NONE
-            if self.request.client_cert is not None:
-                ssl_ctx.load_cert_chain(
-                    self.request.client_cert, self.request.client_key
-                )
+            if client_cert is not None:
+                ssl_ctx.load_cert_chain(client_cert, client_key)
             if hasattr(ssl, "OP_NO_COMPRESSION"):
                 # See netutil.ssl_options_to_context
                 ssl_ctx.options |= ssl.OP_NO_COMPRESSION
@@ -724,6 +736,12 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
                 # follow_redirects=False and handle 3xx responses themselves.
                 new_request.auth_username = None
                 new_request.auth_password = None
+                # Don't present a TLS client certificate to the new origin.
+                # This is checked in _get_ssl_options instead of clearing
+                # client_cert here, so that it also covers certificates set
+                # in the client's defaults. Like the cleared fields above,
+                # it stays in effect for the rest of the redirect chain.
+                new_request._omit_client_cert = True  # type: ignore
                 if "@" in parsed_new_url.netloc:
                     # Strip the userinfo. This keeps the rest of the netloc
                     # as it was (unlike rebuilding it from the hostname and

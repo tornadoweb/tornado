@@ -95,6 +95,19 @@ Backwards-incompatible changes
   were sent to every server the client talked to, including the target of a cross-origin
   redirect. Pass credentials and headers with each request instead. Other defaults,
   including client certificates, are still allowed.
+- ``simple_httpclient`` no longer sends a TLS client certificate after a redirect to
+  another origin, as it already did not send ``Authorization``, ``Cookie``,
+  ``auth_username``, or ``auth_password``. As for those, the scheme and host-and-port of
+  the two URLs are compared as written, so a redirect from ``http://`` to ``https://`` on
+  the same host, or from ``https://example.com`` to ``https://example.com:443``, also drops
+  the certificate. This covers ``client_cert`` and
+  ``client_key`` (in the request or the client's ``defaults``) and the ``certfile`` and
+  ``keyfile`` of an ``ssl_options`` dict. An ``ssl.SSLContext`` passed as ``ssl_options``
+  is still used unchanged, because a certificate loaded into it cannot be removed. libcurl
+  made the same change in version 8.21, so ``curl_httpclient`` behaves this way with
+  libcurl 8.21 and newer. Applications that need a certificate to follow a redirect to
+  another origin, or that want full control over where it is sent, can set
+  ``follow_redirects=False`` and handle redirects themselves.
 - `.AsyncHTTPClient.fetch` and `.websocket_connect` no longer modify the `.HTTPRequest`
   passed to them; they work on a copy (see `.HTTPRequest.copy`). Previously they replaced
   the request's headers and added ``Host``, ``Authorization``, ``User-Agent`` and others to

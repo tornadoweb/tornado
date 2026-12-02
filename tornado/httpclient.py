@@ -447,7 +447,8 @@ class HTTPRequest:
         :arg if_modified_since: Timestamp for ``If-Modified-Since`` header
         :type if_modified_since: `datetime` or `float`
         :arg bool follow_redirects: Should redirects be followed automatically
-           or return the 3xx response? Default True.
+           or return the 3xx response? Default True. See the note below on
+           credentials and redirects.
         :arg int max_redirects: Limit for ``follow_redirects``, default 5.
         :arg str user_agent: String to send as ``User-Agent`` header
         :arg decompress_response: Request a compressed response from
@@ -523,6 +524,27 @@ class HTTPRequest:
             to mix requests that specify these options with ones that
             use the defaults).
 
+        .. note::
+
+            When ``simple_httpclient`` follows a redirect to another origin
+            (a different scheme or host and port, compared as written in the
+            URLs, so ``http://`` to ``https://`` counts), it does not send the
+            ``Authorization`` and ``Cookie`` headers, ``auth_username`` and
+            ``auth_password``, or the TLS client certificate from
+            ``client_cert``, ``client_key``, or the ``certfile`` and
+            ``keyfile`` of an ``ssl_options`` dict, including any of these
+            that are set in the client's ``defaults``. They stay off for the
+            rest of the redirect chain. An ``ssl.SSLContext`` passed as
+            ``ssl_options`` is used unchanged, so a certificate loaded into it
+            is sent to every HTTPS server the request is redirected to.
+            ``curl_httpclient`` follows libcurl's rules, which drop the client
+            certificate only in libcurl 8.21 and newer.
+
+            Applications that use TLS client certificates (mTLS), or other
+            credentials, may want to set ``follow_redirects=False`` and
+            handle redirects themselves, so that they decide which servers
+            receive the credentials.
+
         .. versionadded:: 3.1
            The ``auth_mode`` argument.
 
@@ -551,6 +573,10 @@ class HTTPRequest:
            ``headers`` (whether passed to the constructor or assigned to
            the attribute later) is copied into a new `.HTTPHeaders` object
            instead of being used (and possibly modified) directly.
+
+           ``simple_httpclient`` no longer sends the TLS client certificate
+           from ``client_cert`` and ``client_key`` (or an ``ssl_options``
+           dict) after a redirect to another origin.
         """
         # Note that some of these attributes go through property setters
         # defined below.
