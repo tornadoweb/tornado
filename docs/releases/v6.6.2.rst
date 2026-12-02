@@ -17,6 +17,8 @@ Security Fixes
   (not from the request, so not ``self.request.full_url()``).
   Absolute URLs, ``"oob"``, and omitting ``callback_uri`` work as before.
   `GHSA-qg25-9j46-q7p4 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-qg25-9j46-q7p4>`_.
+  Thanks to `Dickson Wu (SEAL & CertiK) <https://github.com/DicksonWu654>`_ for reporting this
+  issue.
 - `.linkify` no longer takes quadratic time on text with long runs of hyphenated words, which
   could block the event loop for seconds or minutes in applications that pass it untrusted
   input. As a result, protocols longer than 32 characters are no longer linkified (even if
