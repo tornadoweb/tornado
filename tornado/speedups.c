@@ -107,6 +107,16 @@ PyModExport_speedups(void)
     return module_slots;
 }
 
+// Python 3.15+ prefers PyModExport_* and never calls this, but distutils
+// always exports PyInit_<name> on Windows, so the link fails without it.
+PyMODINIT_FUNC
+PyInit_speedups(void)
+{
+    PyErr_SetString(PyExc_ImportError,
+                    "PyInit_speedups called; use PyModExport_speedups");
+    return NULL;
+}
+
 #else
 
 static PyModuleDef_Slot slots[] = {
