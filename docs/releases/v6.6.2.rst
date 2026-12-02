@@ -7,6 +7,32 @@ Dec 2, 2026
 Security Fixes
 ~~~~~~~~~~~~~~
 
+- `.OAuthMixin.authorize_redirect` and `.TwitterMixin.authenticate_redirect` now raise
+  `ValueError` if ``callback_uri`` is a relative URL (including a scheme-relative one such
+  as ``//example.com/login``) with OAuth 1.0a. A relative callback was resolved against the
+  request's ``Host`` header, which the client chooses, so an attacker could get a request
+  token whose callback pointed to their own site and, with a provider that accepts the
+  callback given in the request, log in to the application as the user who approved it.
+  Pass the full URL of your callback handler, built from your application's configuration
+  (not from the request, so not ``self.request.full_url()``).
+  Absolute URLs, ``"oob"``, and omitting ``callback_uri`` work as before.
+  `GHSA-qg25-9j46-q7p4 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-qg25-9j46-q7p4>`_.
+- `.linkify` no longer takes quadratic time on text with long runs of hyphenated words, which
+  could block the event loop for seconds or minutes in applications that pass it untrusted
+  input. As a result, protocols longer than 32 characters are no longer linkified (even if
+  they are in ``permitted_protocols``), and the end of a run of more than 32 letters,
+  digits, hyphens or underscores followed by a colon may now be linkified (for example,
+  a URL that directly follows a long run of hyphens).
+  `GHSA-f7gj-7hhr-3588 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-f7gj-7hhr-3588>`_.
+  Thanks to `goranai <https://github.com/goranai>`_ for reporting this issue.
+- When ``SimpleAsyncHTTPClient`` follows a redirect that changes the request method to
+  ``GET`` (a 303 redirect, or a 301 or 302 redirect of a ``POST``), it no longer uses the
+  request's ``body_producer`` or sends ``Expect: 100-continue``. Previously, with
+  ``allow_nonstandard_methods=True``, the body was sent again, without framing, to the
+  redirect target after the ``GET`` request's headers; without that flag the redirect failed
+  with `ValueError`.
+  `GHSA-hgp3-38vh-pv72 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-hgp3-38vh-pv72>`_.
+  Thanks to Yeonghun Kim of Theori, with Xint, for reporting this issue.
 - `.Application` now raises `TypeError` if the ``trusted_origins`` setting is a string
   instead of a list. A string was searched as a substring, so that
   ``trusted_origins="https://example.com"`` also trusted ``https://example.co``.
