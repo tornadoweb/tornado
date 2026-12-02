@@ -23,7 +23,7 @@ import logging
 import re
 import types
 import zlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import Optional, Type, cast
 
 from tornado import gen, httputil, iostream
@@ -105,7 +105,7 @@ class HTTP1ConnectionParameters:
         header_timeout: float | None = None,
         max_body_size: int | None = None,
         body_timeout: float | None = None,
-        decompress: bool = False,
+        decompress: bool | Collection[str] = False,
         idle_connection_timeout: float | None = None,
     ) -> None:
         """
@@ -125,11 +125,14 @@ class HTTP1ConnectionParameters:
             for a response's headers.
         :arg int max_body_size: maximum amount of data for body
         :arg float body_timeout: how long to wait while reading body (seconds)
-        :arg bool decompress: if true, decode incoming
-            ``Content-Encoding: gzip``
+        :arg decompress: if true, decode incoming
+            ``Content-Encoding: gzip``. May also be a collection of
+            ``Content-Encoding`` names to decode; ``gzip`` is currently the
+            only one supported, and other names are ignored.
 
         .. versionchanged:: 6.7
-           Added ``idle_connection_timeout``.
+           Added ``idle_connection_timeout``. ``decompress`` may be a
+           collection of encoding names.
         """
         self.no_keep_alive = no_keep_alive
         self.chunk_size = chunk_size or 65536
@@ -139,6 +142,10 @@ class HTTP1ConnectionParameters:
         self.body_timeout = body_timeout
         self.decompress = decompress
         self.idle_connection_timeout = idle_connection_timeout
+        # Only gzip is implemented (by _GzipMessageDelegate).
+        self._decompress_encodings = httputil._decompress_encodings(
+            decompress, {"gzip"}, {"gzip"}
+        )
 
 
 class HTTP1Connection(httputil.HTTPConnection):
@@ -190,6 +197,9 @@ class HTTP1Connection(httputil.HTTPConnection):
         # (after the response has been written in the server side,
         # and after it has been read in the client)
         self._disconnect_on_finish = False
+        # True if write_headers replaced an invalid response with a 500.
+        # Any further body writes for the original response are dropped.
+        self._response_replaced = False
         self._clear_callbacks()
         # Save the start lines after we read or write them; they
         # affect later processing (e.g. 304 responses and HEAD methods
@@ -216,9 +226,12 @@ class HTTP1Connection(httputil.HTTPConnection):
         Returns a `.Future` that resolves to a bool after the full response has
         been read. The result is true if the stream is still open.
         """
-        if self.params.decompress:
+        if "gzip" in self.params._decompress_encodings:
+            # The limit is read when data arrives, not now, because the
+            # delegate may change it with set_max_body_size() in
+            # headers_received.
             delegate = _GzipMessageDelegate(
-                delegate, self.params.chunk_size, self._max_body_size
+                delegate, self.params.chunk_size, lambda: self._max_body_size
             )
         return self._read_message(delegate)
 
@@ -470,6 +483,33 @@ class HTTP1Connection(httputil.HTTPConnection):
         """
         self._max_body_size = max_body_size
 
+    def _validate_headers(
+        self,
+        start_line: httputil.RequestStartLine | httputil.ResponseStartLine,
+        headers: httputil.HTTPHeaders,
+    ) -> None:
+        if not self.is_client:
+            assert isinstance(start_line, httputil.ResponseStartLine)
+            if not isinstance(start_line[2], str) or not (
+                start_line[2] == ""
+                or httputil._ABNF.reason_phrase.fullmatch(start_line[2])
+            ):
+                raise ValueError(
+                    "Illegal characters in reason phrase: %r" % (start_line[2],)
+                )
+        # Header names and values are validated by HTTPHeaders, where the
+        # error points at the code that set them. This only protects what
+        # goes on the wire, for headers that got past HTTPHeaders some other
+        # way: no CR or LF (header injection), and nothing that can't be
+        # encoded as Latin-1 (which would fail in _write_headers, after
+        # the point where we can still send a 500 instead). The CR/LF check
+        # in _write_headers stays as a last line of defense that also
+        # covers the client's request line.
+        for n, v in headers.get_all():
+            line = native_str(n) + ": " + native_str(v)
+            if CR_OR_LF_RE.search(line.encode("latin1")):
+                raise ValueError("Illegal characters (CR or LF) in header: %r" % line)
+
     def write_headers(
         self,
         start_line: httputil.RequestStartLine | httputil.ResponseStartLine,
@@ -477,6 +517,58 @@ class HTTP1Connection(httputil.HTTPConnection):
         chunk: bytes | None = None,
     ) -> "Future[None]":
         """Implements `.HTTPConnection.write_headers`."""
+        if not self.is_client:
+            if self._response_replaced:
+                # A 500 has already been sent in place of an invalid response
+                # (possibly a 1xx). Anything the caller sends now belongs to
+                # the response that was replaced, and must not follow the 500
+                # onto the wire.
+                future = self._write_future = Future()
+                future.set_exception(iostream.StreamClosedError())
+                future.exception()
+                return future
+            try:
+                self._validate_headers(start_line, headers)
+            except Exception:
+                gen_log.error(
+                    "Exception in write_headers; sending 500 instead of %s",
+                    getattr(start_line, "code", None),
+                    exc_info=True,
+                )
+                self._response_replaced = True
+                if not self.stream.closed():
+                    self._disconnect_on_finish = True
+                    try:
+                        return self._write_headers(
+                            httputil.ResponseStartLine(
+                                "HTTP/1.1", 500, "Internal Server Error"
+                            ),
+                            httputil.HTTPHeaders(
+                                {
+                                    "Content-Length": "0",
+                                    "Connection": "close",
+                                }
+                            ),
+                            chunk=None,
+                        )
+                    except Exception:
+                        pass
+                self.close()
+                future = self._write_future = Future()
+                future.set_exception(iostream.StreamClosedError())
+                future.exception()
+                return future
+            return self._write_headers(start_line, headers, chunk)
+        else:
+            self._validate_headers(start_line, headers)
+            return self._write_headers(start_line, headers, chunk)
+
+    def _write_headers(
+        self,
+        start_line: httputil.RequestStartLine | httputil.ResponseStartLine,
+        headers: httputil.HTTPHeaders,
+        chunk: bytes | None = None,
+    ) -> "Future[None]":
         lines = []
         if self.is_client:
             assert isinstance(start_line, httputil.RequestStartLine)
@@ -494,7 +586,11 @@ class HTTP1Connection(httputil.HTTPConnection):
             assert self._request_start_line is not None
             assert self._request_headers is not None
             self._response_start_line = start_line
-            lines.append(utf8("HTTP/1.1 %d %s" % (start_line[1], start_line[2])))
+            # The reason phrase may contain obs-text (U+0080 to U+00FF), which,
+            # like header values, is sent as Latin-1.
+            lines.append(
+                ("HTTP/1.1 %d %s" % (start_line[1], start_line[2])).encode("latin1")
+            )
             self._chunking_output = (
                 # TODO: should this use
                 # self._request_start_line.version or
@@ -516,10 +612,12 @@ class HTTP1Connection(httputil.HTTPConnection):
                 and self._disconnect_on_finish
             ):
                 headers["Connection"] = "close"
-            # If a 1.0 client asked for keep-alive, add the header.
+            # If a 1.0 client asked for keep-alive, add the header (unless
+            # we already know the connection will be closed).
             if (
                 self._request_start_line.version == "HTTP/1.0"
                 and self._request_headers.get("Connection", "").lower() == "keep-alive"
+                and not self._disconnect_on_finish
             ):
                 headers["Connection"] = "Keep-Alive"
         if self._chunking_output:
@@ -536,9 +634,13 @@ class HTTP1Connection(httputil.HTTPConnection):
         # TODO: headers are supposed to be of type str, but we still have some
         # cases that let bytes slip through. Remove these native_str calls when those
         # are fixed.
-        header_lines = (
-            native_str(n) + ": " + native_str(v) for n, v in headers.get_all()
-        )
+        # Header lines were checked in _validate_headers. Leading and
+        # trailing whitespace is not part of the field value (RFC 9110
+        # section 5.5), so strip it here.
+        header_lines = [
+            native_str(n) + ": " + native_str(v).strip(httputil.HTTP_WHITESPACE)
+            for n, v in headers.get_all()
+        ]
         lines.extend(line.encode("latin1") for line in header_lines)
         for line in lines:
             if CR_OR_LF_RE.search(line):
@@ -581,7 +683,11 @@ class HTTP1Connection(httputil.HTTPConnection):
         pre-encoded header block.
         """
         future = None
-        if self.stream.closed():
+        if self.stream.closed() or self._response_replaced:
+            # If the response was replaced with a 500, the body belongs to a
+            # response that was never sent, and the connection will be closed
+            # when the 500 is finished. Report it the same way as a closed
+            # connection, so a streaming handler stops writing.
             future = self._write_future = Future()
             self._write_future.set_exception(iostream.StreamClosedError())
             self._write_future.exception()
@@ -862,11 +968,11 @@ class _GzipMessageDelegate(httputil.HTTPMessageDelegate):
         self,
         delegate: httputil.HTTPMessageDelegate,
         chunk_size: int,
-        max_body_size: int,
+        get_max_body_size: Callable[[], int],
     ) -> None:
         self._delegate = delegate
         self._chunk_size = chunk_size
-        self._max_body_size = max_body_size
+        self._get_max_body_size = get_max_body_size
         self._decompressed_body_size = 0
         self._decompressor: GzipDecompressor | None = None
 
@@ -896,7 +1002,7 @@ class _GzipMessageDelegate(httputil.HTTPMessageDelegate):
                     raise httputil.HTTPInputError("invalid gzip data: %s" % e)
                 if decompressed:
                     self._decompressed_body_size += len(decompressed)
-                    if self._decompressed_body_size > self._max_body_size:
+                    if self._decompressed_body_size > self._get_max_body_size():
                         raise httputil.HTTPInputError("decompressed body too large")
                     ret = self._delegate.data_received(decompressed)
                     if ret is not None:

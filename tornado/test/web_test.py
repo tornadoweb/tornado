@@ -18,6 +18,7 @@ import tempfile
 import typing
 import unittest
 import urllib.parse
+import warnings
 from io import BytesIO
 
 from tornado import gen, locale
@@ -45,7 +46,7 @@ from tornado.test.util import (
     ignore_deprecation,
     skipNotCPython,
 )
-from tornado.testing import ExpectLog, gen_test
+from tornado.testing import ExpectLog, gen_test, setup_with_context_manager
 from tornado.util import ObjectDict, unicode_type
 from tornado.web import (
     Application,
@@ -135,6 +136,10 @@ class CookieTestRequestHandler(RequestHandler):
 
 # See SignedValueTest below for more.
 class SecureCookieV1Test(TestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        setup_with_context_manager(self, ignore_deprecation())
+
     def test_round_trip(self):
         handler = CookieTestRequestHandler()
         handler.set_signed_cookie("foo", b"bar", version=1)
@@ -834,6 +839,12 @@ class SetHeaderHandler(RequestHandler):
         # an empty header value is valid as well
         self.set_header("X-Foo", "")
 
+        # headers with leading/trailing whitespace are permitted (RFC 9112 OWS)
+        self.set_header("X-Leading", "  leading")
+        self.set_header("X-Trailing", "trailing  ")
+        self.set_header("X-Both", "  both  ")
+        self.add_header("X-Added", "  added  ")
+
         self.finish(b"ok")
 
 
@@ -1073,6 +1084,10 @@ js_embed()
     def test_set_header(self):
         response = self.fetch("/set_header")
         self.assertEqual(response.body, b"ok")
+        self.assertEqual(response.headers["X-Leading"], "leading")
+        self.assertEqual(response.headers["X-Trailing"], "trailing")
+        self.assertEqual(response.headers["X-Both"], "both")
+        self.assertEqual(response.headers["X-Added"], "added")
 
     def test_get_argument(self):
         response = self.fetch("/get_argument?foo=bar")
@@ -1365,6 +1380,10 @@ class StaticFileTest(WebTestCase):
                     file.write(b"-grew")
                 return size
 
+        class NoMtimeStaticFileHandler(StaticFileHandler):
+            def get_modified_time(self):
+                return None
+
         return [
             ("/static_url/(.*)", StaticUrlHandler),
             ("/abs_static_url/(.*)", AbsoluteStaticUrlHandler),
@@ -1373,6 +1392,11 @@ class StaticFileTest(WebTestCase):
                 "/growing_static/(.*)",
                 GrowingStaticFileHandler,
                 dict(path=self.temp_dir.name),
+            ),
+            (
+                "/no_mtime_static/(.*)",
+                NoMtimeStaticFileHandler,
+                dict(path=self.static_dir),
             ),
             ("/root_static/(.*)", StaticFileHandler, dict(path="/")),
         ]
@@ -1720,9 +1744,60 @@ class StaticFileTest(WebTestCase):
             self.assertNotIn("Content-Range", response.headers)
             self.assertEqual(response.headers["Content-Length"], "26")
 
+    def test_static_without_modified_time(self):
+        response = self.get_and_head("/no_mtime_static/robots.txt")
+        self.assertEqual(response.code, 200)
+        self.assertNotIn("Last-Modified", response.headers)
+
+        response = self.get_and_head(
+            "/no_mtime_static/robots.txt",
+            headers={"If-Modified-Since": "Fri, 20 Nov 2026 00:00:00 GMT"},
+        )
+        self.assertEqual(response.code, 200)
+
+        response = self.get_and_head(
+            "/no_mtime_static/robots.txt",
+            headers={
+                "Range": "bytes=1-4",
+                "If-Range": "Fri, 20 Nov 2026 00:00:00 GMT",
+            },
+        )
+        self.assertEqual(response.code, 200)
+        self.assertNotIn("Content-Range", response.headers)
+
+        etag = response.headers["Etag"]
+        response = self.get_and_head(
+            "/no_mtime_static/robots.txt",
+            headers={
+                "Range": "bytes=1-4",
+                "If-Range": etag,
+            },
+        )
+        self.assertEqual(response.code, 206)
+        self.assertEqual(response.headers["Content-Range"], "bytes 1-4/26")
+
     def test_static_404(self):
         response = self.get_and_head("/static/blarg")
         self.assertEqual(response.code, 404)
+
+    def test_static_null_byte(self):
+        # A null byte is a 404 like any other missing file, not a 500
+        # from the ValueError that os.path.realpath and os.stat raise.
+        # Cover a file that exists without the null byte, a directory,
+        # and a missing file, since each takes a different path through
+        # validate_absolute_path.
+        for path in [
+            "/static/robots.txt%00",
+            "/static/robots%00.txt",
+            "/static/dir%00/index.html",
+            "/static/%00",
+            "/static/blarg%00",
+        ]:
+            with self.subTest(path=path):
+                response = self.get_and_head(path)
+                self.assertEqual(response.code, 404)
+        # The same file is still served without the null byte.
+        self.assertEqual(self.get_and_head("/static/robots.txt").code, 200)
 
     def test_static_directory_without_default_filename(self):
         # Without a default_filename, a directory is not servable. This
@@ -1878,6 +1953,14 @@ class StaticFileSymlinkTest(WebTestCase):
         response = self.fetch("/default_filename/")
         self.assertEqual(response.code, 200)
         self.assertEqual(response.body, b"root index")
+
+    def test_default_filename_null_byte(self):
+        # With default_filename set, a null byte is still a 404, not a
+        # 500 or a redirect to a directory.
+        for path in ["/default_filename/%00", "/default_filename/%00/"]:
+            with self.subTest(path=path):
+                response = self.fetch(path, follow_redirects=False)
+                self.assertEqual(response.code, 404)
 
     def test_symlinked_default_filename(self):
         # The default filename is appended after the directory has been
@@ -2941,6 +3024,17 @@ class StatusReasonTest(SimpleHandlerTestCase):
         self.assertEqual(response.code, 682)
         self.assertEqual(response.reason, "Unknown")
 
+    def test_obs_text(self):
+        # Characters U+0080 to U+00FF are allowed in a reason phrase, and
+        # are sent as Latin-1 like header values.
+        response = self.fetch("/?code=400&reason=R%C3%A9ason")
+        self.assertEqual(response.code, 400)
+        self.assertEqual(response.reason, "R\xe9ason")
+        # Anything beyond that can't be sent.
+        response = self.fetch("/?code=400&reason=%E2%82%AC")
+        self.assertEqual(response.code, 400)
+        self.assertEqual(response.reason, "Unknown")
+
     def test_header_injection(self):
         response = self.fetch("/?code=200&reason=OK%0D%0AX-Injection:injected")
         self.assertEqual(response.code, 200)
@@ -3040,6 +3134,10 @@ class GzipTestCase(SimpleHandlerTestCase):
         response = self.fetch("/")
         self.assert_compressed(response)
         self.assertEqual(response.headers["Vary"], "Accept-Encoding")
+
+    def test_gzip_content_type_parameters(self):
+        response = self.fetch("/?content_type=TEXT%2FPLAIN%20%3B%20charset%3DUTF-8")
+        self.assert_compressed(response)
 
     def test_gzip_static(self):
         # The streaming responses in StaticFileHandler have subtle
@@ -3886,9 +3984,10 @@ class SignedValueTest(TestCase):
         return 1300000000
 
     def test_known_values(self):
-        signed_v1 = create_signed_value(
-            SignedValueTest.SECRET, "key", "value", version=1, clock=self.present
-        )
+        with ignore_deprecation():
+            signed_v1 = create_signed_value(
+                SignedValueTest.SECRET, "key", "value", version=1, clock=self.present
+            )
         self.assertEqual(
             signed_v1, b"dmFsdWU=|1300000000|31c934969f53e48164c50768b40cbd7e2daaaa4f"
         )
@@ -3916,6 +4015,29 @@ class SignedValueTest(TestCase):
             SignedValueTest.SECRET, "key", signed_v2, min_version=2, clock=self.present
         )
         self.assertEqual(decoded_v2, b"value")
+
+    def test_v1_deprecated(self):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            create_signed_value(
+                SignedValueTest.SECRET, "key", "value", version=1, clock=self.present
+            )
+        self.assertEqual(len(w), 1)
+        self.assertIs(w[0].category, DeprecationWarning)
+        self.assertIn("Signed value version 1 is deprecated", str(w[0].message))
+        self.assertIn("Tornado 6.8", str(w[0].message))
+        self.assertIn("7.0", str(w[0].message))
+
+        # Version 2 (default and explicit) should not emit any warning
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            create_signed_value(
+                SignedValueTest.SECRET, "key", "value", version=2, clock=self.present
+            )
+            create_signed_value(
+                SignedValueTest.SECRET, "key", "value", clock=self.present
+            )
+        self.assertEqual(len(w), 0)
 
     def test_name_swap(self):
         signed1 = create_signed_value(
@@ -4029,13 +4151,14 @@ class SignedValueTest(TestCase):
     def test_key_versioning_version1_value(self):
         # Version 1 values have no key version, so they are verified with
         # key version 1. Bad values are invalid and must not raise.
-        signed = create_signed_value(
-            SignedValueTest.SECRET_DICT[1],
-            "key",
-            "value",
-            version=1,
-            clock=self.present,
-        )
+        with ignore_deprecation():
+            signed = create_signed_value(
+                SignedValueTest.SECRET_DICT[1],
+                "key",
+                "value",
+                version=1,
+                clock=self.present,
+            )
         self.assertEqual(
             decode_signed_value(
                 SignedValueTest.SECRET_DICT, "key", signed, clock=self.present
@@ -4048,13 +4171,14 @@ class SignedValueTest(TestCase):
             decode_signed_value(newkeys, "key", signed, clock=self.present)
         )
         with ExpectLog(gen_log, "Invalid cookie signature"):
-            other = create_signed_value(
-                SignedValueTest.SECRET_DICT[0],
-                "key",
-                "value",
-                version=1,
-                clock=self.present,
-            )
+            with ignore_deprecation():
+                other = create_signed_value(
+                    SignedValueTest.SECRET_DICT[0],
+                    "key",
+                    "value",
+                    version=1,
+                    clock=self.present,
+                )
             self.assertIsNone(
                 decode_signed_value(
                     SignedValueTest.SECRET_DICT, "key", other, clock=self.present
@@ -4132,9 +4256,10 @@ class SignedValueTest(TestCase):
         # is valid.
         payload = b"x" * 45_000
         for version in (1, 2):
-            signed = create_signed_value(
-                self.SECRET, "key", payload, version=version, clock=self.present
-            )
+            with ignore_deprecation():
+                signed = create_signed_value(
+                    self.SECRET, "key", payload, version=version, clock=self.present
+                )
             for valid, value in ((True, signed), (False, signed[:-1] + b"0")):
                 with self.subTest(version=version, valid=valid):
                     with ExpectLog(gen_log, "Invalid cookie signature", required=False):
@@ -4477,7 +4602,15 @@ class CrossOriginProtectionTest(SimpleHandlerTestCase):
         self.assertEqual(response.code, 200)
 
     def test_fallback_fail(self):
-        with ExpectLog(gen_log, ".*Origin .* not allowed"):
+        # The log message names the Host it was compared with (which helps
+        # diagnose proxies that rewrite Host) and points to trusted_origins.
+        host = "127.0.0.1:%d" % self.get_http_port()
+        with ExpectLog(
+            gen_log,
+            ".*Origin 'https://evil.example.com' not allowed: it does not "
+            "match Host '%s'. To allow it, add it to the trusted_origins setting."
+            % re.escape(host),
+        ):
             response = self._post({"Origin": "https://evil.example.com"})
         self.assertEqual(response.code, 403)
 
@@ -4492,7 +4625,11 @@ class CrossOriginProtectionTest(SimpleHandlerTestCase):
 
     def test_sec_fetch_site_same_site(self):
         # Same-site (e.g. a sibling subdomain) is not the same origin.
-        with ExpectLog(gen_log, ".*Sec-Fetch-Site same-site .* not allowed"):
+        with ExpectLog(
+            gen_log,
+            ".*Sec-Fetch-Site same-site & origin 'https://other.example.com' not "
+            "allowed. To allow it, add it to the trusted_origins setting.",
+        ):
             response = self._post(
                 {
                     "Sec-Fetch-Site": "same-site",
@@ -4515,8 +4652,37 @@ class CrossOriginProtectionTest(SimpleHandlerTestCase):
         )
         self.assertEqual(response.code, 200)
 
+    def test_null_origin_no_trusted_origins_hint(self):
+        # The opaque origin "null" must not be suggested for trusted_origins.
+        for headers in [
+            {"Sec-Fetch-Site": "cross-site", "Origin": "null"},
+            {"Origin": "null"},
+        ]:
+            with self.subTest(headers=headers):
+                with ExpectLog(
+                    gen_log,
+                    r".*[Oo]rigin 'null' not allowed"
+                    r"(: it does not match Host '[^']*')?\.$",
+                ):
+                    response = self._post(headers)
+                self.assertEqual(response.code, 403)
+
+    def test_null_trusted_origin_rejected(self):
+        # Trusting the opaque origin "null" would trust every origin.
+        with self.assertRaises(ValueError):
+            Application([], trusted_origins=["https://example.com", "null"])
+
+    def test_string_trusted_origins_rejected(self):
+        # A string would be searched as a substring, trusting any origin
+        # that is a prefix of the configured one.
+        with self.assertRaises(TypeError):
+            Application([], trusted_origins="https://example.com")
+
     def test_sec_fetch_site_cross_site_no_origin(self):
-        with ExpectLog(gen_log, ".*Sec-Fetch-Site cross-site .* not allowed"):
+        # trusted_origins can't help without an Origin, so don't suggest it.
+        with ExpectLog(
+            gen_log, ".*Sec-Fetch-Site cross-site with no Origin not allowed$"
+        ):
             response = self._post({"Sec-Fetch-Site": "cross-site"})
         self.assertEqual(response.code, 403)
 
@@ -4608,19 +4774,23 @@ class CrossOriginProtectionTest(SimpleHandlerTestCase):
                 self.assertEqual(response.code, 403)
 
 
-class CrossOriginProtectionDisabledTest(SimpleHandlerTestCase):
+class CrossOriginProtectionEnabledTest(SimpleHandlerTestCase):
     class Handler(RequestHandler):
         def post(self):
             self.write("ok")
 
-    def test_disabled_by_default(self):
-        response = self.fetch(
-            "/",
-            method="POST",
-            body="",
-            headers={"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.com"},
-        )
-        self.assertEqual(response.code, 200)
+    def test_enabled_by_default(self):
+        with ExpectLog(
+            gen_log,
+            ".*Sec-Fetch-Site cross-site & origin 'https://evil.com' not allowed",
+        ):
+            response = self.fetch(
+                "/",
+                method="POST",
+                body="",
+                headers={"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.com"},
+            )
+        self.assertEqual(response.code, 403)
 
 
 class CrossOriginProtectionCheckTrustedOriginTest(SimpleHandlerTestCase):

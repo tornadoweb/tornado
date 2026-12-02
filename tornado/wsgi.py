@@ -38,10 +38,10 @@ from types import TracebackType
 from typing import Any, TypeVar
 
 import tornado
-from tornado import escape, httputil
+from tornado import escape, httputil, iostream
 from tornado.concurrent import dummy_executor
 from tornado.ioloop import IOLoop
-from tornado.log import access_log
+from tornado.log import access_log, app_log
 
 if typing.TYPE_CHECKING:
     from _typeshed.wsgi import WSGIApplication as WSGIAppType
@@ -157,116 +157,151 @@ class WSGIContainer:
             data["headers"] = headers
             return response.append
 
-        environ = self.environ(request)
-        context = (
-            None if self.executor is dummy_executor else contextvars.copy_context()
-        )
-        app_response: Iterable[bytes] | None = None
-
-        def call_application() -> Iterable[bytes]:
-            nonlocal app_response
-            app_response = self.wsgi_application(environ, start_response)
-            return app_response
-
-        def close_response() -> None:
-            nonlocal app_response
-            iterable, app_response = app_response, None
-            if iterable is not None and hasattr(iterable, "close"):
-                iterable.close()
-
-        async def run(
-            func: Callable[..., _T], *args: Any, cancel_pending: bool = True
-        ) -> _T:
-            def call() -> _T:
-                try:
-                    if context is None:
-                        return func(*args)
-                    return context.run(func, *args)
-                except StopIteration as exc:
-                    # StopIteration cannot cross an asyncio Future.
-                    raise RuntimeError("WSGI callback raised StopIteration") from exc
-
-            submitted = self.executor.submit(call)
-            future = asyncio.wrap_future(submitted)
-            try:
-                return await asyncio.shield(future)
-            except asyncio.CancelledError:
-                if cancel_pending and submitted.cancel():
-                    raise
-                # Cancellation cannot interrupt a callback that is already running.
-                # Wait even if cancelled again, so cleanup can safely use this context.
-                while not future.done():
-                    try:
-                        await asyncio.shield(future)
-                    except asyncio.CancelledError:
-                        continue
-                    except Exception:
-                        break
-                if not future.cancelled():
-                    future.exception()
-                raise
-
+        response_written = False
         try:
-            iterable = await run(call_application)
+            environ = self.environ(request)
+            context = (
+                None if self.executor is dummy_executor else contextvars.copy_context()
+            )
+            app_response: Iterable[bytes] | None = None
 
-            def get_iterator() -> Iterator[bytes]:
+            def call_application() -> Iterable[bytes]:
+                nonlocal app_response
+                app_response = self.wsgi_application(environ, start_response)
+                return app_response
+
+            def close_response() -> None:
+                nonlocal app_response
+                iterable, app_response = app_response, None
+                if iterable is not None and hasattr(iterable, "close"):
+                    iterable.close()
+
+            async def run(
+                func: Callable[..., _T], *args: Any, cancel_pending: bool = True
+            ) -> _T:
+                def call() -> _T:
+                    try:
+                        if context is None:
+                            return func(*args)
+                        return context.run(func, *args)
+                    except StopIteration as exc:
+                        # StopIteration cannot cross an asyncio Future.
+                        raise RuntimeError(
+                            "WSGI callback raised StopIteration"
+                        ) from exc
+
+                submitted = self.executor.submit(call)
+                future = asyncio.wrap_future(submitted)
                 try:
-                    return iter(iterable)
-                except BaseException:
-                    close_response()
+                    return await asyncio.shield(future)
+                except asyncio.CancelledError:
+                    if cancel_pending and submitted.cancel():
+                        raise
+                    # Cancellation cannot interrupt a callback that is already running.
+                    # Wait even if cancelled again, so cleanup can safely use this context.
+                    while not future.done():
+                        try:
+                            await asyncio.shield(future)
+                        except asyncio.CancelledError:
+                            continue
+                        except Exception:
+                            break
+                    if not future.cancelled():
+                        future.exception()
                     raise
 
-            iterator = await run(get_iterator)
+            try:
+                iterable = await run(call_application)
 
-            def next_chunk() -> bytes | None:
-                try:
-                    chunk = next(iterator, None)
-                except BaseException:
-                    close_response()
-                    raise
-                if chunk is None:
-                    # Close before releasing the worker on exhaustion.
-                    close_response()
-                return chunk
+                def get_iterator() -> Iterator[bytes]:
+                    try:
+                        return iter(iterable)
+                    except BaseException:
+                        close_response()
+                        raise
 
-            while True:
-                chunk = await run(next_chunk)
-                if chunk is None:
-                    break
-                response.append(chunk)
-        finally:
-            if app_response is not None:
-                await run(close_response, cancel_pending=False)
-        body = b"".join(response)
-        if not data:
-            raise Exception("WSGI app did not call start_response")
+                iterator = await run(get_iterator)
 
-        status_code_str, reason = data["status"].split(" ", 1)
-        status_code = int(status_code_str)
-        headers: list[tuple[str, str]] = data["headers"]
-        header_set = {k.lower() for (k, v) in headers}
-        body = escape.utf8(body)
-        if status_code != 304:
-            if "content-length" not in header_set:
-                headers.append(("Content-Length", str(len(body))))
-            if "content-type" not in header_set:
-                headers.append(("Content-Type", "text/html; charset=UTF-8"))
-        if "server" not in header_set:
-            headers.append(("Server", "TornadoServer/%s" % tornado.version))
+                def next_chunk() -> bytes | None:
+                    try:
+                        chunk = next(iterator, None)
+                    except BaseException:
+                        close_response()
+                        raise
+                    if chunk is None:
+                        # Close before releasing the worker on exhaustion.
+                        close_response()
+                    return chunk
 
-        start_line = httputil.ResponseStartLine("HTTP/1.1", status_code, reason)
-        header_obj = httputil.HTTPHeaders()
-        for key, value in headers:
-            header_obj.add(key, value)
-        if request.method == "HEAD":
-            # Like RequestHandler, send only the headers for HEAD requests.
-            # Many WSGI applications return the full body and leave it to
-            # the server to discard it.
-            body = b""
-        assert request.connection is not None
-        request.connection.write_headers(start_line, header_obj, chunk=body)
-        request.connection.finish()
-        self._log(status_code, request)
+                while True:
+                    chunk = await run(next_chunk)
+                    if chunk is None:
+                        break
+                    response.append(chunk)
+            finally:
+                if app_response is not None:
+                    await run(close_response, cancel_pending=False)
+            body = b"".join(response)
+            if not data:
+                raise Exception("WSGI app did not call start_response")
+
+            status_code_str, reason = data["status"].split(" ", 1)
+            status_code = int(status_code_str)
+            headers: list[tuple[str, str]] = data["headers"]
+            header_set = {k.lower() for (k, v) in headers}
+            body = escape.utf8(body)
+            if status_code != 304:
+                if "content-length" not in header_set:
+                    headers.append(("Content-Length", str(len(body))))
+                if "content-type" not in header_set:
+                    headers.append(("Content-Type", "text/html; charset=UTF-8"))
+            if "server" not in header_set:
+                headers.append(("Server", "TornadoServer/%s" % tornado.version))
+
+            start_line = httputil.ResponseStartLine("HTTP/1.1", status_code, reason)
+            header_obj = httputil.HTTPHeaders()
+            for key, value in headers:
+                header_obj.add(key, value)
+            if request.method == "HEAD":
+                # Like RequestHandler, send only the headers for HEAD requests.
+                # Many WSGI applications return the full body and leave it to
+                # the server to discard it.
+                body = b""
+            assert request.connection is not None
+            response_written = True
+            request.connection.write_headers(start_line, header_obj, chunk=body)
+            request.connection.finish()
+            self._log(status_code, request)
+        except iostream.StreamClosedError:
+            pass
+        except Exception:
+            app_log.error("Exception in WSGIContainer", exc_info=True)
+            if request.connection is not None:
+                close = getattr(request.connection, "close", None)
+                if response_written:
+                    if callable(close):
+                        close()
+                else:
+                    try:
+                        start_line = httputil.ResponseStartLine(
+                            "HTTP/1.1", 500, "Internal Server Error"
+                        )
+                        header_obj = httputil.HTTPHeaders(
+                            {
+                                "Content-Type": "text/html; charset=UTF-8",
+                                "Content-Length": "0",
+                                "Server": "TornadoServer/%s" % tornado.version,
+                            }
+                        )
+                        request.connection.write_headers(start_line, header_obj)
+                        request.connection.finish()
+                        self._log(500, request)
+                    except iostream.StreamClosedError:
+                        pass
+                    except Exception:
+                        app_log.error("Exception in WSGIContainer", exc_info=True)
+                        if callable(close):
+                            close()
 
     def environ(self, request: httputil.HTTPServerRequest) -> dict[str, Any]:
         """Converts a `tornado.httputil.HTTPServerRequest` to a WSGI environment.

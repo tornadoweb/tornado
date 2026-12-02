@@ -136,6 +136,28 @@ class UrlEncodedDataTest(TestCase):
             parse_body_arguments("application/x-www-form-urlencoded", data, args, files)
         self.assertIn("Max number of fields exceeded", str(cm.exception))
 
+    def test_urlencoded_prefix_not_matched(self):
+        # A media type that merely shares the urlencoded prefix must not be
+        # parsed as form data.
+        data = b"a=1&b=2"
+        for content_type in (
+            "application/x-www-form-urlencoded-garbage",
+            "application/x-www-form-urlencoded2",
+        ):
+            args, files = form_data_args()
+            parse_body_arguments(content_type, data, args, files)
+            self.assertEqual(args, {})
+            self.assertEqual(files, {})
+        # The real media type, with and without parameters, still parses.
+        for content_type in (
+            "application/x-www-form-urlencoded",
+            "application/x-www-form-urlencoded; charset=utf-8",
+        ):
+            args, files = form_data_args()
+            parse_body_arguments(content_type, data, args, files)
+            self.assertEqual(args["a"], [b"1"])
+            self.assertEqual(args["b"], [b"2"])
+
     @skipNotCPython
     def test_memory_budget(self):
         # Large bodies use a few bytes of memory per input byte: up to about
@@ -195,6 +217,41 @@ class MultipartFormDataTest(TestCase):
                         self.assertEqual(args, {})
                         self.assertEqual(files["Files"][0].filename, "Report.TXT")
                         self.assertEqual(files["Files"][0].body, b"Hello")
+
+    def test_multipart_prefix_not_matched(self):
+        # A media type that merely shares the multipart/form-data prefix
+        # must be ignored (not parsed, and no error), consistent with how
+        # unrecognized urlencoded-like media types are treated.
+        data = (
+            b"--AaB03x\r\n"
+            b'Content-Disposition: form-data; name="a"\r\n'
+            b"\r\n1\r\n--AaB03x--\r\n"
+        )
+        for content_type in (
+            "multipart/form-dataxyz",
+            "multipart/form-data-garbage; boundary=AaB03x",
+        ):
+            args, files = form_data_args()
+            parse_body_arguments(content_type, data, args, files)
+            self.assertEqual(args, {})
+            self.assertEqual(files, {})
+
+    def test_multipart_malformed_rfc2231_params(self):
+        # A parameter given both with and without an RFC 2231
+        # continuation number ("name*=a; name*1=b") makes
+        # _parse_header raise ValueError on Python < 3.13.5. That
+        # error must not escape parse_body_arguments; the media type
+        # is recovered from the header prefix and nothing is parsed
+        # out of the (empty) body.
+        args, files = form_data_args()
+        parse_body_arguments(
+            "multipart/form-data; boundary=AaB03x; name*=a; name*1=b",
+            b"--AaB03x--\r\n",
+            args,
+            files,
+        )
+        self.assertEqual(args, {})
+        self.assertEqual(files, {})
 
     def test_multiple_boundaries(self):
         data = (
@@ -538,6 +595,12 @@ Content-Disposition: form-data; name="files"; filename="ab.txt"
 
 
 class ParseHeaderTest(TestCase):
+    def test_content_type_is_case_insensitive(self):
+        self.assertEqual(
+            _parse_header("TEXT/PLAIN; charset=UTF-8"),
+            ("text/plain", {"charset": "UTF-8"}),
+        )
+
     def test_mixed_rfc2231_continuations(self):
         # See MultipartFormDataTest.test_mixed_rfc2231_continuations.
         for header in [
@@ -589,6 +652,54 @@ class HTTPHeadersTest(TestCase):
                 self.assertEqual(headers["Foo"], f"bar{chr(c)}baz")
             else:
                 self.assertRaises(HTTPInputError, HTTPHeaders.parse, data)
+
+    def test_setitem_validates_name_and_value(self):
+        headers = HTTPHeaders()
+        with self.assertRaises(ValueError):
+            headers["Foo Bar"] = "baz"
+        with self.assertRaises(ValueError):
+            headers["Foo"] = "bar\rbaz"
+        with self.assertRaises(ValueError):
+            headers["Foo"] = "bar\x00baz"
+        # obs-text is allowed in a header value.
+        headers["Foo"] = "b\u00e1r"
+        self.assertEqual(headers["Foo"], "b\u00e1r")
+
+    def test_update_and_initialization_validate(self):
+        with self.assertRaises(ValueError):
+            HTTPHeaders({"Foo": "bar\rbaz"})
+        headers = HTTPHeaders()
+        with self.assertRaises(ValueError):
+            headers.update({"Foo": "bar\rbaz"})
+        self.assertEqual(list(headers.get_all()), [])
+
+    def test_surrounding_whitespace_allowed(self):
+        # Leading and trailing whitespace is optional whitespace around the
+        # field value (RFC 9110 section 5.5), not part of it, so it is
+        # accepted when building headers. (#3902 briefly rejected it.)
+        for value in [" lead", "trail ", "  both  ", "\tlead", "trail\t", " ", "\t"]:
+            with self.subTest(value=value):
+                headers = HTTPHeaders({"X-Foo": value})
+                self.assertEqual(headers["X-Foo"], value)
+                headers = HTTPHeaders()
+                headers["X-Foo"] = value
+                self.assertEqual(headers["X-Foo"], value)
+                headers = HTTPHeaders()
+                headers.add("X-Foo", value)
+                headers.add("X-Foo", value)
+                self.assertEqual(headers.get_list("X-Foo"), [value, value])
+        # Whitespace doesn't hide invalid characters.
+        for value in [" \r\n", "\t\x00", " a\rb ", "\n ", " \x7f"]:
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    HTTPHeaders({"X-Foo": value})
+                with self.assertRaises(ValueError):
+                    HTTPHeaders().add("X-Foo", value)
+
+    def test_loose_multipart_validation_is_not_reapplied(self):
+        headers = HTTPHeaders()
+        headers.add("X-Filename", "\u20ac", _chars_are_bytes=False)
+        self.assertEqual(headers["X-Filename"], "\u20ac")
 
     def test_unicode_newlines(self):
         # Ensure that only \r\n is recognized as a header separator, and not
@@ -742,8 +853,11 @@ class HTTPHeadersTest(TestCase):
         ]
         for name in invalid_names:
             headers = HTTPHeaders()
-            with self.assertRaises(HTTPInputError):
+            with self.assertRaises(ValueError):
                 headers.add(name, "bar")
+            # The same name in a parsed header line is an input error.
+            with self.assertRaises(HTTPInputError):
+                HTTPHeaders.parse(f"{name}: bar\r\n")
 
     def test_linear_performance(self):
         def f(n):
@@ -854,7 +968,7 @@ class HTTPServerRequestTest(TestCase):
     def test_repr_does_not_contain_headers(self):
         request = HTTPServerRequest(
             start_line=RequestStartLine("GET", "/", "HTTP/1.0"),
-            headers=HTTPHeaders({"Canary": ["Coal Mine"]}),
+            headers=HTTPHeaders({"Canary": "Coal Mine"}),
         )
         self.assertNotIn("Canary", repr(request))
 

@@ -282,12 +282,20 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
         # Timeout handle returned by IOLoop.add_timeout
         self._timeout: object = None
         self._sockaddr = None
+        # Set when the request body has been written. With
+        # expect_100_continue, the body is written in response to a
+        # 100 Continue, and the server may send more than one of those.
+        self._body_written = False
         IOLoop.current().add_future(
             gen.convert_yielded(self.run()), lambda f: f.result()
         )
 
     async def run(self) -> None:
         try:
+            # Only gzip is implemented (by HTTP1Connection).
+            self._decompress_encodings = httputil._decompress_encodings(
+                self.request.decompress_response, {"gzip"}, {"gzip"}
+            )
             url = _unicode(self.request.url)
             if _FORBIDDEN_URL_CHARS_RE.search(url):
                 raise ValueError("Invalid character in url: %r" % url)
@@ -451,8 +459,10 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
                 self.request.headers["Content-Type"] = (
                     "application/x-www-form-urlencoded"
                 )
-            if self.request.decompress_response:
-                self.request.headers["Accept-Encoding"] = "gzip"
+            if self._decompress_encodings:
+                self.request.headers["Accept-Encoding"] = ", ".join(
+                    sorted(self._decompress_encodings)
+                )
             req_path = (self.parsed.path or "/") + (
                 ("?" + self.parsed.query) if self.parsed.query else ""
             )
@@ -531,13 +541,14 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
                 no_keep_alive=True,
                 max_header_size=self.max_header_size,
                 max_body_size=self.max_body_size,
-                decompress=bool(self.request.decompress_response),
+                decompress=self._decompress_encodings,
             ),
             self._sockaddr,
         )
         return connection
 
     async def _write_body(self, start_read: bool) -> None:
+        self._body_written = True
         if self.request.body is not None:
             self.connection.write(self.request.body)
         elif self.request.body_producer is not None:
@@ -622,7 +633,12 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
     ) -> None:
         assert isinstance(first_line, httputil.ResponseStartLine)
         if self.request.expect_100_continue and first_line.code == 100:
-            await self._write_body(False)
+            # A server may send several 1xx responses (RFC 9110 section 15.2),
+            # including more than one 100 Continue. Only the first one
+            # releases the body; writing it again would send a second copy
+            # of the body (and a second chunked terminator).
+            if not self._body_written:
+                await self._write_body(False)
             return
         self.code = first_line.code
         self.reason = first_line.reason

@@ -924,7 +924,14 @@ class WebSocketProtocol13(WebSocketProtocol):
             return
         except ValueError:
             gen_log.debug("Malformed WebSocket request received", exc_info=True)
-            self._abort()
+            if self.stream is not None:
+                self._abort()
+            elif not handler._finished:
+                # The connection hasn't been upgraded yet (and _abort can't
+                # be used without a stream), so send an HTTP error instead.
+                handler.clear()
+                handler.set_status(400)
+                handler.finish("Malformed WebSocket request")
             return
 
     def _handle_websocket_headers(self, handler: WebSocketHandler) -> None:
@@ -1035,10 +1042,18 @@ class WebSocketProtocol13(WebSocketProtocol):
 
         'key' is the websocket handshake challenge/response key.
         """
-        assert headers["Upgrade"].lower() == "websocket"
-        assert headers["Connection"].lower() == "upgrade"
+        connection_tokens = [
+            token.strip().lower() for token in headers.get("Connection", "").split(",")
+        ]
+        if "upgrade" not in connection_tokens:
+            raise WebSocketError("Invalid Connection header in handshake response")
+        if headers.get("Upgrade", "").lower() != "websocket":
+            raise WebSocketError("Invalid Upgrade header in handshake response")
         accept = self.compute_accept_value(key)
-        assert headers["Sec-Websocket-Accept"] == accept
+        if headers.get("Sec-Websocket-Accept") != accept:
+            raise WebSocketError(
+                "Invalid Sec-WebSocket-Accept header in handshake response"
+            )
 
         extensions = self._parse_extensions_header(headers)
         for ext in extensions:
@@ -1081,9 +1096,20 @@ class WebSocketProtocol13(WebSocketProtocol):
             "server_max_window_bits",
             "client_max_window_bits",
         }
-        for key in agreed_parameters:
+        for key, value in agreed_parameters.items():
             if key not in allowed_keys:
                 raise ValueError("unsupported compression parameter %r" % key)
+            # RFC 7692 section 7.1: the no_context_takeover parameters have
+            # no value, and the max_window_bits values are decimal integers.
+            # Checking this also keeps invalid values from being echoed in
+            # the response header.
+            if value is not None and (
+                key.endswith("_no_context_takeover")
+                or not (value.isascii() and value.isdigit())
+            ):
+                raise ValueError(
+                    "invalid value for compression parameter %r: %r" % (key, value)
+                )
         other_side = "client" if (side == "server") else "server"
         # Create both before assigning either, so a ValueError leaves
         # compression off.
@@ -1623,7 +1649,18 @@ class WebSocketClientConnection(simple_httpclient._HTTPConnection):
 
         self.headers = headers
         self.protocol = self.get_websocket_protocol()
-        self.protocol._process_server_headers(self.key, self.headers)
+        try:
+            self.protocol._process_server_headers(self.key, self.headers)
+        except (WebSocketError, ValueError) as e:
+            if not isinstance(e, WebSocketError):
+                e = WebSocketError("Invalid WebSocket handshake response: %s" % e)
+            if not self.connect_future.done():
+                self.connect_future.set_exception(e)
+            # The HTTP connection, not the websocket protocol, owns the
+            # stream until the handshake succeeds.
+            self.connection.close()
+            self.protocol = None
+            return
         self.protocol.stream = self.connection.detach()
 
         IOLoop.current().add_callback(self.protocol._receive_frame_loop)
@@ -1796,10 +1833,9 @@ def websocket_connect(
     """
     if isinstance(url, httpclient.HTTPRequest):
         assert connect_timeout is None
-        request = url
-        # Copy and convert the headers dict/object (see comments in
-        # AsyncHTTPClient.fetch)
-        request.headers = httputil.HTTPHeaders(request.headers)
+        # Copy the request so we don't modify the caller's object or its
+        # headers (see comments in AsyncHTTPClient.fetch)
+        request = url.copy()
     else:
         request = httpclient.HTTPRequest(url, connect_timeout=connect_timeout)
     request = cast(

@@ -17,9 +17,11 @@ from tornado.locks import Event
 from tornado.log import app_log, gen_log
 from tornado.netutil import Resolver
 from tornado.simple_httpclient import SimpleAsyncHTTPClient
+from tornado.tcpserver import TCPServer
 from tornado.template import DictLoader
 from tornado.test.util import (
     AsyncHTTPTestCase,
+    AsyncTestCase,
     TestCase,
     abstract_base_test,
     assert_memory_budget,
@@ -27,7 +29,7 @@ from tornado.test.util import (
     refusing_port,
     skipNotCPython,
 )
-from tornado.testing import ExpectLog, gen_test
+from tornado.testing import ExpectLog, bind_unused_port, gen_test
 from tornado.web import Application, RequestHandler
 
 try:
@@ -600,6 +602,21 @@ class WebSocketTest(WebSocketBaseTestCase):
             self.assertEqual(response, "hello")
 
     @gen_test
+    def test_connect_does_not_modify_request(self):
+        # websocket_connect adds its own headers to a copy of the request,
+        # so the same request can be used to connect again.
+        url = "ws://127.0.0.1:%d/nodelay" % self.get_http_port()
+        headers = {"X-Test": "1"}
+        request = HTTPRequest(url, headers=headers)
+        for i in range(2):
+            with contextlib.closing((yield websocket_connect(request))) as ws:
+                response = yield ws.read_message()
+                self.assertEqual(response, "hello")
+            self.assertEqual(request.url, url)
+            self.assertEqual(dict(request.headers), {"X-Test": "1"})
+            self.assertEqual(headers, {"X-Test": "1"})
+
+    @gen_test
     def test_check_origin_valid_with_path(self):
         port = self.get_http_port()
 
@@ -1059,16 +1076,15 @@ class DefaultCompressionTest(CompressionTestMixin):
         self.assertEqual(bytes_out, bytes_in + 12)
 
 
-class InvalidCompressionOfferTest(WebSocketBaseTestCase):
-    def get_app(self):
-        return Application([("/echo", EchoHandler, dict(compression_options={}))])
-
-    async def handshake(self, extensions: str) -> HTTPHeaders:
+class RawHandshakeMixin(WebSocketBaseTestCase):
+    async def raw_handshake(
+        self, extensions: str, path: str = "/echo"
+    ) -> tuple[str, HTTPHeaders]:
         stream = IOStream(socket.socket())
         self.conns_to_close.append(stream)
         await stream.connect(("127.0.0.1", self.get_http_port()))
         stream.write(
-            b"GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"GET " + path.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\n"
             b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
             b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
             b"Sec-WebSocket-Version: 13\r\n"
@@ -1076,8 +1092,17 @@ class InvalidCompressionOfferTest(WebSocketBaseTestCase):
         )
         data = await stream.read_until(b"\r\n\r\n")
         start_line, _, headers = data.decode().partition("\r\n")
+        return start_line, HTTPHeaders.parse(headers)
+
+    async def handshake(self, extensions: str) -> HTTPHeaders:
+        start_line, headers = await self.raw_handshake(extensions)
         self.assertEqual(start_line, "HTTP/1.1 101 Switching Protocols")
-        return HTTPHeaders.parse(headers)
+        return headers
+
+
+class InvalidCompressionOfferTest(RawHandshakeMixin):
+    def get_app(self):
+        return Application([("/echo", EchoHandler, dict(compression_options={}))])
 
     @gen_test
     async def test_invalid_offers(self):
@@ -1090,6 +1115,12 @@ class InvalidCompressionOfferTest(WebSocketBaseTestCase):
             "client_max_window_bits=7",
             "server_max_window_bits=" + "1" * 5000,
             "foo=1",
+            "server_max_window_bits=+15",
+            "server_max_window_bits=1_5",
+            "server_max_window_bits*=utf-8''15%0A",
+            "server_max_window_bits*=utf-8''15%0D%0AX-Injected:%20y",
+            "server_no_context_takeover=1",
+            "client_no_context_takeover*=utf-8''%0D%0AX-Injected:%20y",
         ]:
             with self.subTest(params[:40]):
                 headers = await self.handshake("permessage-deflate; " + params)
@@ -1130,6 +1161,27 @@ class InvalidCompressionOfferTest(WebSocketBaseTestCase):
             headers["Sec-WebSocket-Extensions"],
             "permessage-deflate; client_no_context_takeover; server_no_context_takeover",
         )
+
+
+class HandshakeValueErrorTest(RawHandshakeMixin):
+    def get_app(self):
+        class Handler(EchoHandler):
+            def set_header(self, name, value):
+                if name == "Sec-WebSocket-Extensions":
+                    raise ValueError("simulated invalid header")
+                super().set_header(name, value)
+
+        return Application([("/echo", Handler, dict(compression_options={}))])
+
+    @gen_test
+    async def test_value_error_before_upgrade(self):
+        # A ValueError raised before the connection is upgraded used to
+        # crash in _abort() (there is no stream yet), producing a 500 and
+        # an error log. Now it's a 400.
+        start_line, headers = await self.raw_handshake("permessage-deflate")
+        self.assertEqual(start_line, "HTTP/1.1 400 Bad Request")
+        self.assertNotIn("Upgrade", headers)
+        self.assertNotIn("Sec-WebSocket-Accept", headers)
 
 
 class ClientNoContextTakeoverTest(WebSocketBaseTestCase):
@@ -1532,3 +1584,109 @@ class MaxMessageSizeTest(WebSocketBaseTestCase):
         self.assertEqual(ws.close_reason, "message too big")
         # TODO: Needs tests of messages split over multiple
         # continuation frames.
+
+
+class FakeHandshakeServer(TCPServer):
+    """Answers a websocket handshake request with a fixed 101 response."""
+
+    def __init__(
+        self,
+        connection: bytes = b"Upgrade",
+        upgrade: bytes = b"websocket",
+        accept: bytes | None = None,
+        extra: bytes = b"",
+    ) -> None:
+        super().__init__()
+        self.connection = connection
+        self.upgrade = upgrade
+        self.accept = accept
+        self.extra = extra
+        # Set when the handler for the client connection has finished.
+        self.handler_future: Future[None] = Future()
+
+    async def handle_stream(self, stream: IOStream, address: typing.Any) -> None:
+        try:
+            request = await stream.read_until(b"\r\n\r\n")
+            key = b""
+            for line in request.split(b"\r\n"):
+                name, _, value = line.partition(b":")
+                if name.strip().lower() == b"sec-websocket-key":
+                    key = value.strip()
+            accept = self.accept
+            if accept is None:
+                from tornado.websocket import WebSocketProtocol13
+
+                accept = WebSocketProtocol13.compute_accept_value(key).encode()
+            stream.write(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: " + self.upgrade + b"\r\n"
+                b"Connection: " + self.connection + b"\r\n"
+                b"Sec-WebSocket-Accept: " + accept + b"\r\n" + self.extra + b"\r\n"
+            )
+            await stream.read_until_close()
+        finally:
+            self.handler_future.set_result(None)
+
+
+class WebSocketClientHandshakeTest(AsyncTestCase):
+    def setUp(self):
+        super().setUp()
+        self.servers = []
+
+    def tearDown(self):
+        for server in self.servers:
+            server.stop()
+        super().tearDown()
+
+    def start_fake_server(
+        self, **kwargs: typing.Any
+    ) -> tuple[FakeHandshakeServer, int]:
+        server = FakeHandshakeServer(**kwargs)
+        sock, port = bind_unused_port()
+        server.add_socket(sock)
+        self.servers.append(server)
+        return server, port
+
+    @gen_test
+    def test_connection_header_token_list(self):
+        # RFC 6455 section 4.1: Connection is a comma-separated token list,
+        # so common values like "keep-alive, Upgrade" must be accepted.
+        server, port = self.start_fake_server(connection=b"keep-alive, Upgrade")
+        ws = yield websocket_connect("ws://127.0.0.1:%d/" % port)
+        self.assertEqual(ws.headers["Connection"], "keep-alive, Upgrade")
+        ws.close()
+        ws.stream.close()
+        yield server.handler_future
+
+    @gen_test
+    def test_upgrade_header_case_insensitive(self):
+        server, port = self.start_fake_server(upgrade=b"WebSocket")
+        ws = yield websocket_connect("ws://127.0.0.1:%d/" % port)
+        ws.close()
+        ws.stream.close()
+        yield server.handler_future
+
+    @gen_test
+    def test_connection_header_without_upgrade_token(self):
+        server, port = self.start_fake_server(connection=b"keep-alive")
+        with self.assertRaises(WebSocketError) as cm:
+            yield websocket_connect("ws://127.0.0.1:%d/" % port)
+        self.assertIn("Connection", str(cm.exception))
+        yield server.handler_future
+
+    @gen_test
+    def test_invalid_accept_header(self):
+        server, port = self.start_fake_server(accept=b"invalid")
+        with self.assertRaises(WebSocketError) as cm:
+            yield websocket_connect("ws://127.0.0.1:%d/" % port)
+        self.assertIn("Sec-WebSocket-Accept", str(cm.exception))
+        yield server.handler_future
+
+    @gen_test
+    def test_unsupported_extension(self):
+        server, port = self.start_fake_server(
+            extra=b"Sec-WebSocket-Extensions: x-unknown\r\n"
+        )
+        with self.assertRaises(WebSocketError):
+            yield websocket_connect("ws://127.0.0.1:%d/" % port)
+        yield server.handler_future

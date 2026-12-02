@@ -845,6 +845,15 @@ class RequestHandler:
            Renamed from ``set_secure_cookie`` to ``set_signed_cookie`` to
            avoid confusion with other uses of "secure" in cookie attributes
            and prefixes. The old name remains as an alias.
+
+        .. deprecated:: 6.7
+
+           The ``version=1`` format is deprecated and will be disabled by
+           default in Tornado 6.8 and removed in 7.0. Applications setting
+           ``version=1`` should update their ``cookie_secret`` to use a dict of
+           keys instead of a single string (setting the previous secret value as
+           key version 1 to ensure a smooth transition for existing cookies)
+           and remove the ``version`` argument to use the default version 2 format.
         """
         self.set_cookie(
             name,
@@ -868,6 +877,12 @@ class RequestHandler:
 
            Added the ``version`` argument.  Introduced cookie version 2
            and made it the default.
+
+        .. deprecated:: 6.7
+
+           The ``version=1`` format is deprecated and will be disabled by
+           default in Tornado 6.8 and removed in 7.0. See `set_signed_cookie`
+           for migration guidance.
         """
         self.require_setting("cookie_secret", "secure cookies")
         secret = self.application.settings["cookie_secret"]
@@ -908,6 +923,10 @@ class RequestHandler:
            avoid confusion with other uses of "secure" in cookie attributes
            and prefixes. The old name remains as an alias.
 
+        .. versionchanged:: 6.7
+
+           Starting in Tornado 6.8, ``min_version`` will default to 2.
+           Version 1 cookies will be removed in Tornado 7.0.
         """
         self.require_setting("cookie_secret", "secure cookies")
         if value is None:
@@ -1746,7 +1765,7 @@ class RequestHandler:
 
         if self.application.settings.get("xsrf_cookies"):
             self.check_xsrf_cookie()
-        if self.application.settings.get("cross_origin_protection"):
+        if self.application.settings.get("cross_origin_protection", True):
             error = self._check_cross_origin(self.check_trusted_origin)
             if error is not None:
                 raise HTTPError(403, error)
@@ -1770,12 +1789,32 @@ class RequestHandler:
                     return None  # probably non-browser client
                 if self._origin_matches_host(origin) or check(origin):
                     return None
-                return "Origin %r not allowed" % origin
+                return "Origin %r not allowed: it does not match Host %r.%s" % (
+                    origin,
+                    self.request.headers.get("Host", ""),
+                    self._trusted_origins_hint(origin),
+                )
             case _:  # cross-site, same-site
                 origin = self.request.headers.get("origin")
                 if origin and check(origin):
                     return None
-                return "Sec-Fetch-Site %s & origin %r not allowed" % (sfs, origin)
+                if not origin:
+                    return "Sec-Fetch-Site %s with no Origin not allowed" % sfs
+                return "Sec-Fetch-Site %s & origin %r not allowed.%s" % (
+                    sfs,
+                    origin,
+                    self._trusted_origins_hint(origin),
+                )
+
+    @staticmethod
+    def _trusted_origins_hint(origin: str) -> str:
+        # Suggest trusted_origins in the log message, except for the opaque
+        # origin "null" (sent from sandboxed iframes, data: URLs and pages with
+        # Referrer-Policy: no-referrer). Trusting "null" would trust every
+        # such page, including ones an attacker controls.
+        if origin == "null":
+            return ""
+        return " To allow it, add it to the trusted_origins setting."
 
     def _origin_matches_host(self, origin: str) -> bool:
         try:
@@ -2412,6 +2451,17 @@ class Application(ReversibleRouter):
             self.transforms = transforms
         self.default_host = default_host
         self.settings = settings
+        if isinstance(settings.get("trusted_origins"), (str, bytes)):
+            # A string would be searched as a substring, so that
+            # "https://example.com" would also trust "https://example.co".
+            raise TypeError("trusted_origins must be a list of origins, not a string")
+        if any(o == "null" for o in settings.get("trusted_origins", [])):
+            # Any page can send "Origin: null" by submitting from a sandboxed
+            # iframe, so trusting it would trust every origin.
+            raise ValueError(
+                'trusted_origins must not contain "null"; see the '
+                "cross-origin protection documentation"
+            )
         self.ui_modules = {
             "linkify": _linkify,
             "xsrf_form_html": _xsrf_form_html,
@@ -3226,13 +3276,14 @@ class StaticFileHandler(RequestHandler):
         # content has not been modified
         ims_value = self.request.headers.get("If-Modified-Since")
         if ims_value is not None:
+            if self.modified is None:
+                return False
             try:
                 if_since = email.utils.parsedate_to_datetime(ims_value)
             except Exception:
                 return False
             if if_since.tzinfo is None:
                 if_since = if_since.replace(tzinfo=datetime.UTC)
-            assert self.modified is not None
             if if_since >= self.modified:
                 return True
 
@@ -3256,7 +3307,7 @@ class StaticFileHandler(RequestHandler):
             return False
         if date.tzinfo is None:
             date = date.replace(tzinfo=datetime.UTC)
-        return date == self.modified
+        return self.modified is not None and date == self.modified
 
     @classmethod
     def get_absolute_path(cls, root: str, path: str) -> str:
@@ -3305,6 +3356,15 @@ class StaticFileHandler(RequestHandler):
 
         .. versionadded:: 3.1
         """
+        if "\x00" in self.path or "\x00" in absolute_path:
+            # A null byte (%00 in the URL) can never be part of a file
+            # name. os.path.realpath and os.stat raise ValueError rather
+            # than OSError for it, which would otherwise surface as a 500
+            # (with a logged traceback) instead of a 404. The request's
+            # path is checked as well as absolute_path because on Python
+            # 3.11.0 through 3.11.4, os.path.abspath silently truncates at
+            # the first null byte, so absolute_path names a different file.
+            raise HTTPError(404)
         root = self._check_in_root(root, absolute_path, self.path)
         # Symlinks may point anywhere inside allowed_symlink_directory, which
         # defaults to the directory being served. Resolve that default here,
@@ -3823,6 +3883,7 @@ class GZipContentEncoding(OutputTransform):
         self._gzipping = "gzip" in request.headers.get("Accept-Encoding", "")
 
     def _compressible_type(self, ctype: str) -> bool:
+        ctype = httputil._parse_media_type(ctype)
         return ctype.startswith("text/") or ctype in self.CONTENT_TYPES
 
     def transform_first_chunk(
@@ -3833,7 +3894,7 @@ class GZipContentEncoding(OutputTransform):
         finishing: bool,
     ) -> tuple[int, httputil.HTTPHeaders, bytes]:
         # TODO: can/should this type be inherited from the superclass?
-        ctype = _unicode(headers.get("Content-Type", "")).split(";")[0]
+        ctype = headers.get("Content-Type", "")
         compressible = self._compressible_type(ctype)
         # Only a type that may be compressed depends on Accept-Encoding.
         if compressible:
@@ -4090,6 +4151,19 @@ def create_signed_value(
     clock: Callable[[], float] | None = None,
     key_version: int | None = None,
 ) -> bytes:
+    """Signs and timestamps a string so it cannot be forged.
+
+    Normally called via `RequestHandler.set_signed_cookie`, but provided as a
+    separate function for non-cookie uses.
+
+    .. deprecated:: 6.7
+
+       The ``version=1`` format is deprecated and will be disabled by default in
+       Tornado 6.8 and removed in 7.0. Anyone setting ``version=1`` should update
+       their ``cookie_secret`` to use a dict instead of a single string (setting
+       the previous secret value as key version 1 for a smooth transition), and
+       remove the ``version`` argument.
+    """
     if version is None:
         version = DEFAULT_SIGNED_VALUE_VERSION
     if clock is None:
@@ -4098,6 +4172,12 @@ def create_signed_value(
     timestamp = utf8(str(int(clock())))
     value = base64.b64encode(utf8(value))
     if version == 1:
+        warnings.warn(
+            "Signed value version 1 is deprecated, will be disabled by default in "
+            "Tornado 6.8 and removed in 7.0.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         assert not isinstance(secret, dict)
         signature = _create_signature_v1(secret, name, value, timestamp)
         value = b"|".join([value, timestamp, signature])
@@ -4180,6 +4260,16 @@ def decode_signed_value(
     clock: Callable[[], float] | None = None,
     min_version: int | None = None,
 ) -> bytes | None:
+    """Decodes and validates a signed value.
+
+    Normally called via `RequestHandler.get_signed_cookie`, but provided as a
+    separate function for non-cookie uses.
+
+    .. versionchanged:: 6.7
+
+       Starting in Tornado 6.8, ``min_version`` will default to 2.
+       Version 1 cookies will be removed in Tornado 7.0.
+    """
     if clock is None:
         clock = time.time
     if min_version is None:

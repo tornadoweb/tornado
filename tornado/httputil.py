@@ -42,7 +42,14 @@ from tornado.escape import native_str, parse_qs_bytes, to_unicode, utf8
 from tornado.util import ObjectDict, unicode_type
 
 import typing
-from collections.abc import Awaitable, Generator, Iterable, Iterator, Mapping
+from collections.abc import (
+    Awaitable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from typing import (
     AnyStr,
 )
@@ -159,10 +166,6 @@ class HTTPHeaders(collections.abc.MutableMapping[str, str]):
     """
 
     @typing.overload
-    def __init__(self, __arg: Mapping[str, list[str]]) -> None:
-        pass
-
-    @typing.overload
     def __init__(self, __arg: Mapping[str, str]) -> None:
         pass
 
@@ -193,24 +196,43 @@ class HTTPHeaders(collections.abc.MutableMapping[str, str]):
 
     # new public methods
 
-    def add(self, name: str, value: str, *, _chars_are_bytes: bool = True) -> None:
-        """Adds a new value for the given key."""
+    def _check_header(
+        self, name: str, value: str, *, _chars_are_bytes: bool = True
+    ) -> None:
+        # Raises ValueError, not HTTPInputError: this is called for headers the
+        # application is building as well as ones parsed from the network.
+        # parse_line converts the error to HTTPInputError for parsed headers.
         if not _ABNF.field_name.fullmatch(name):
-            raise HTTPInputError("Invalid header name %r" % name)
+            raise ValueError("Invalid header name %r" % name)
         if _chars_are_bytes:
-            if not _ABNF.field_value.fullmatch(to_unicode(value)):
+            if not _ABNF.field_value.fullmatch(
+                to_unicode(value).strip(HTTP_WHITESPACE)
+            ):
                 # TODO: the fact we still support bytes here (contrary to type annotations)
                 # and still test for it should probably be changed.
-                raise HTTPInputError("Invalid header value %r" % value)
+                raise ValueError("Invalid header value %r" % value)
         else:
             if _FORBIDDEN_HEADER_CHARS_RE.search(value):
-                raise HTTPInputError("Invalid header value %r" % value)
+                raise ValueError("Invalid header value %r" % value)
+
+    def add(self, name: str, value: str, *, _chars_are_bytes: bool = True) -> None:
+        """Adds a new value for the given key.
+
+        .. versionchanged:: 6.7
+           An invalid name or value raises `ValueError`. Tornado 6.5 and 6.6 raised
+           `HTTPInputError`, which is reserved for malformed input from the
+           network.
+        """
+        self._check_header(name, value, _chars_are_bytes=_chars_are_bytes)
         norm_name = _normalize_header(name)
-        if norm_name in self:
-            self._combined_cache.pop(norm_name, None)
+        self._combined_cache.pop(norm_name, None)
+        if norm_name in self._as_list:
             self._as_list[norm_name].append(value)
         else:
-            self[norm_name] = value
+            # Match __setitem__'s single-value cache so byte-string values
+            # keep working as they did before.
+            self._as_list[norm_name] = [value]
+            self._combined_cache[norm_name] = value
 
     def get_list(self, name: str) -> list[str]:
         """Returns all values for the given header as a list."""
@@ -255,6 +277,9 @@ class HTTPHeaders(collections.abc.MutableMapping[str, str]):
         .. versionchanged:: 6.6.1
            Parsing of header lines terminated by LF without CR will be removed in Tornado 6.7
            instead of 7.0 as previously documented.
+
+        .. versionchanged:: 6.7
+           The removal of LF-only line endings has been postponed back to Tornado 7.0.
         """
         if m := re.search(r"\r?\n$", line):
             # RFC 9112 section 2.2: a recipient MAY recognize a single LF as a line
@@ -272,7 +297,13 @@ class HTTPHeaders(collections.abc.MutableMapping[str, str]):
             name, value = line.split(":", 1)
         except ValueError:
             raise HTTPInputError("no colon in header line")
-        self.add(name, value.strip(HTTP_WHITESPACE), _chars_are_bytes=_chars_are_bytes)
+        try:
+            self.add(
+                name, value.strip(HTTP_WHITESPACE), _chars_are_bytes=_chars_are_bytes
+            )
+        except ValueError as e:
+            # This header came from the network, so it's an input error.
+            raise HTTPInputError(str(e)) from e
 
     @classmethod
     def parse(cls, headers: str, *, _chars_are_bytes: bool = True) -> HTTPHeaders:
@@ -318,6 +349,13 @@ class HTTPHeaders(collections.abc.MutableMapping[str, str]):
     # MutableMapping abstract method implementations.
 
     def __setitem__(self, name: str, value: str) -> None:
+        """Sets the value for the given key.
+
+        .. versionchanged:: 6.7
+           The name and value are validated like `add`; invalid headers raise
+           `ValueError` instead of being stored unchecked.
+        """
+        self._check_header(name, value)
         norm_name = _normalize_header(name)
         self._combined_cache[norm_name] = value
         self._as_list[norm_name] = [value]
@@ -668,6 +706,17 @@ class HTTPServerRequest:
 class HTTPInputError(Exception):
     """Exception class for malformed HTTP requests or responses
     from remote sources.
+
+    Raise this only for data that came from the other side of the
+    connection. Tornado treats it as the peer's fault: when it escapes from
+    an `HTTPMessageDelegate` on the server, it is logged at ``info`` level
+    without a traceback and the client gets a 400 Bad Request. An error in
+    data the application supplied (for example, an invalid header value
+    passed to `HTTPHeaders` or `.RequestHandler.set_header`) is a bug in
+    the application and must raise something else, usually `ValueError`,
+    so that it is logged as one. Functions that handle both kinds of data,
+    like `HTTPHeaders.add`, raise `ValueError`, and the parsing code that
+    calls them converts it to `HTTPInputError`.
 
     .. versionadded:: 4.0
     """
@@ -1058,8 +1107,8 @@ def parse_body_arguments(
     if config is None:
         config = _DEFAULT_PARSE_BODY_CONFIG
     # Media types and parameter names are case-insensitive, but values may not be.
-    content_type_lower = content_type.lower()
-    if content_type_lower.startswith("application/x-www-form-urlencoded"):
+    media_type = _parse_media_type(content_type)
+    if media_type == "application/x-www-form-urlencoded":
         if headers and "Content-Encoding" in headers:
             raise HTTPInputError(
                 "Unsupported Content-Encoding: %s" % headers["Content-Encoding"]
@@ -1076,16 +1125,13 @@ def parse_body_arguments(
         for name, values in uri_arguments.items():
             if values:
                 arguments.setdefault(name, []).extend(values)
-    elif content_type_lower.startswith("multipart/form-data"):
+    elif media_type == "multipart/form-data":
         if headers and "Content-Encoding" in headers:
             raise HTTPInputError(
                 "Unsupported Content-Encoding: %s" % headers["Content-Encoding"]
             )
         try:
             fields = content_type.split(";")
-            if fields[0].strip().lower() != "multipart/form-data":
-                # This catches "Content-Type: multipart/form-dataxyz"
-                raise HTTPInputError("Invalid content type")
             boundaries = []
             for field in fields[1:]:
                 k, sep, v = field.strip().partition("=")
@@ -1335,7 +1381,19 @@ def _parse_header(line: str) -> tuple[str, dict[str, str | None]]:
     for name in valueless:
         # A parameter given with a value takes precedence.
         pdict.setdefault(name, None)
-    return key, pdict
+    return key.lower(), pdict
+
+
+def _parse_media_type(content_type: str) -> str:
+    """Extracts the media type from a ``Content-Type`` header value.
+
+    Returns the part of the value before the first ``;`` (so parameters
+    such as ``charset`` and ``boundary`` are discarded), stripped of
+    surrounding whitespace and lowercased, since media types are
+    case-insensitive. A value that is not a recognized media type simply
+    matches nothing the caller looks for.
+    """
+    return content_type.split(";", 1)[0].strip().lower()
 
 
 def _encode_header(key: str, pdict: dict[str, str | None]) -> str:
@@ -1503,3 +1561,27 @@ def parse_cookie(cookie: str) -> dict[str, str]:
             # unquote using Python's algorithm.
             cookiedict[key] = _unquote_cookie(val)
     return cookiedict
+
+
+def _decompress_encodings(
+    decompress: bool | Collection[str] | None,
+    default: Collection[str],
+    supported: Collection[str],
+) -> frozenset[str]:
+    """Returns the set of content-codings to decode.
+
+    Interprets an option like ``HTTPRequest.decompress_response`` or
+    ``HTTPServer``'s ``decompress_request`` for an implementation that
+    decodes ``supported`` and enables ``default`` when the option is True.
+    """
+    if decompress is True:
+        encodings: Collection[str] = default
+    elif not decompress:
+        return frozenset()
+    elif isinstance(decompress, (str, bytes)):
+        raise TypeError(
+            "expected a bool or a collection of strings, not %r" % (decompress,)
+        )
+    else:
+        encodings = decompress
+    return frozenset(e.lower() for e in encodings) & frozenset(supported)

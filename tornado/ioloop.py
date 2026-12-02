@@ -376,6 +376,12 @@ class IOLoop(Configurable):
         Therefore the call to `close` will usually appear just after
         the call to `start` rather than near the call to `stop`.
 
+        If your application uses ``asyncio.run()``, asyncio owns the loop and
+        closes it when that call returns. Close application resources within
+        the main coroutine before returning. To have Tornado close all
+        registered file descriptors, manage the loop with Tornado methods
+        such as `IOLoop.run_sync` followed by ``IOLoop.close(all_fds=True)``.
+
         .. versionchanged:: 3.1
            If the `IOLoop` implementation supports non-integer objects
            for "file descriptors", those objects will have their
@@ -912,9 +918,9 @@ class PeriodicCallback:
         if isinstance(callback_time, datetime.timedelta):
             self.callback_time = callback_time / datetime.timedelta(milliseconds=1)
         else:
-            if callback_time <= 0:
-                raise ValueError("Periodic callback must have a positive callback_time")
             self.callback_time = callback_time
+        if self.callback_time <= 0:
+            raise ValueError("Periodic callback must have a positive callback_time")
         self.jitter = jitter
         self._running = False
         self._timeout: object = None
