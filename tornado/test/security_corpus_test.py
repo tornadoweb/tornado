@@ -24,15 +24,21 @@ elsewhere:
 * `.StaticFileHandler` and symlinks outside the static root (6.5.9,
   web_test.py), which needs files on disk.
 * `.OpenIDMixin` response parsing (6.5.6, auth_test.py).
+* `.linkify` running time on hyphenated text (6.6.2,
+  ``test_linkify_scaling`` in escape_test.py), which applications reach
+  only by passing user input to `.linkify`.
 """
 
 import http.cookies
+import io
 import logging
 import os
 import socket
 import typing
 from collections.abc import Callable
 
+from tornado.auth import OAuthMixin
+from tornado.httpclient import HTTPRequest, HTTPResponse
 from tornado.httpserver import HTTPServer
 from tornado.httputil import HTTPHeaders
 from tornado.iostream import IOStream, StreamClosedError
@@ -401,6 +407,18 @@ CASES: list[Case] = [
         request("GET", "/echo?" + "&".join(["a=b"] * 1001)),
         400,
     ),
+    # 6.6.2: a relative OAuth 1.0a callback_uri was resolved against the
+    # Host header, so a forged Host got a request token whose callback (and
+    # so the verifier the provider sends to it) pointed to the attacker.
+    Case(
+        "6.6.2",
+        "oauth1 relative callback with forged host",
+        b"GET /oauth1 HTTP/1.1\r\nHost: attacker.example\r\n"
+        b"Connection: close\r\n\r\n",
+        400,
+        forbidden=b"attacker.example",
+        app="oauth",
+    ),
 ]
 
 
@@ -524,6 +542,33 @@ class EchoWebSocket(WebSocketHandler):
         self.write_message(message, binary=isinstance(message, bytes))
 
 
+class _FakeOAuthClient:
+    # Answers the request-token fetch without a network round trip.
+    async def fetch(self, url: str, **kwargs: typing.Any) -> HTTPResponse:
+        return HTTPResponse(
+            HTTPRequest(url),
+            200,
+            buffer=io.BytesIO(b"oauth_token=a&oauth_token_secret=b"),
+        )
+
+
+class OAuth1Handler(RequestHandler, OAuthMixin):
+    _OAUTH_REQUEST_TOKEN_URL = "https://provider.example/request_token"
+    _OAUTH_AUTHORIZE_URL = "https://provider.example/authorize"
+
+    def _oauth_consumer_token(self) -> dict[str, typing.Any]:
+        return dict(key="k", secret="s")
+
+    def get_auth_http_client(self) -> typing.Any:
+        return _FakeOAuthClient()
+
+    async def get(self) -> None:
+        try:
+            await self.authorize_redirect(callback_uri="/oauth1/callback")
+        except ValueError:
+            self.send_error(400)
+
+
 class LogCapture(logging.Handler):
     """Collects the records of the ``tornado`` loggers, keeping them out of
     the test runner's output and its count of unexpected logs."""
@@ -564,6 +609,7 @@ class SecurityCorpusTest(AsyncTestCase):
         ]
         apps = {
             "default": (Application(handlers), {}),
+            "oauth": (Application([("/oauth1", OAuth1Handler)]), {}),
             "xsrf": (
                 Application(
                     [("/xsrf", XSRFHandler), ("/signed", SignedCookieHandler)],

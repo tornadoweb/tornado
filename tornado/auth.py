@@ -325,6 +325,10 @@ class OAuthMixin:
         some services, you must use a previously-registered callback
         URI and cannot specify a callback via this method.
 
+        If given, ``callback_uri`` must be an absolute URL (or ``"oob"``).
+        Build it from your application's configuration, not from the
+        incoming request, whose ``Host`` header is chosen by the client.
+
         This method sets a cookie called ``_oauth_request_token`` which is
         subsequently used (and cleared) in `get_authenticated_user` for
         security purposes.
@@ -344,6 +348,11 @@ class OAuthMixin:
            The ``callback`` argument was removed. Use the returned
            awaitable object instead.
 
+        .. versionchanged:: 6.6.2
+
+           A relative ``callback_uri`` now raises `ValueError` with OAuth
+           1.0a. It was previously resolved against the request's ``Host``
+           header, which an attacker can choose.
         """
         if callback_uri and getattr(self, "_OAUTH_NO_CALLBACKS", False):
             raise Exception("This service does not support oauth_callback")
@@ -424,6 +433,7 @@ class OAuthMixin:
             if callback_uri == "oob":
                 args["oauth_callback"] = "oob"
             elif callback_uri:
+                _check_oauth_callback_uri(callback_uri)
                 args["oauth_callback"] = urllib.parse.urljoin(
                     handler.request.full_url(), callback_uri
                 )
@@ -758,6 +768,11 @@ class TwitterMixin(OAuthMixin):
 
            The ``callback`` argument was removed. Use the returned
            awaitable object instead.
+
+        .. versionchanged:: 6.6.2
+
+           A relative ``callback_uri`` now raises `ValueError`; see
+           `~OAuthMixin.authorize_redirect`.
         """
         http = self.get_auth_http_client()
         response = await http.fetch(
@@ -1228,6 +1243,21 @@ def _oauth_escape(val: str | bytes) -> str:
     if isinstance(val, unicode_type):
         val = val.encode("utf-8")
     return urllib.parse.quote(val, safe="~")
+
+
+def _check_oauth_callback_uri(callback_uri: str) -> None:
+    # A relative callback would be resolved against request.full_url(), whose
+    # host comes from the request's Host header. That URL is signed into the
+    # request token, so an attacker who starts the login with a forged Host
+    # header can have the provider send the victim's verifier to them.
+    # Require the application to supply the absolute URL itself.
+    parsed = urllib.parse.urlsplit(callback_uri)
+    if not parsed.scheme or (parsed.scheme in ("http", "https") and not parsed.netloc):
+        raise ValueError(
+            "OAuth callback_uri must be an absolute URL (got %r); a relative "
+            "callback would be resolved against the request's Host header"
+            % callback_uri
+        )
 
 
 def _oauth_parse_response(body: bytes) -> dict[str, Any]:
