@@ -984,6 +984,175 @@ class Repeated100ContinueTestCase(AsyncTestCase):
         self.assertEqual(len(calls), 1)
 
 
+class RedirectBodyTestCase(AsyncTestCase):
+    """When a redirect turns the request into a GET, no body is sent.
+
+    The redirected request is received by a raw server, which would see
+    body bytes even when they come without Content-Length or
+    Transfer-Encoding (a normal HTTP server would ignore them).
+    """
+
+    BODY = b"0123456789"
+
+    def setUp(self):
+        super().setUp()
+        [listener] = bind_sockets(0, "127.0.0.1", socket.AF_INET)
+        self.port = listener.getsockname()[1]
+        self.received: Queue[bytes] = Queue()
+        test = self
+
+        class RawServer(TCPServer):
+            async def handle_stream(self, stream, address):
+                received = await stream.read_until(b"\r\n\r\n")
+                if received.startswith(b"GET /dest ") or received.startswith(
+                    test.method.encode() + b" /dest "
+                ):
+                    # Ask for the body if the client offers to wait,
+                    # as a destination that wants it would.
+                    if b"\r\nexpect:" in received.lower():
+                        stream.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                    stream.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    received += await stream.read_until_close()
+                    test.received.put(received)
+                else:
+                    stream.write(
+                        b"HTTP/1.1 %d Redirect\r\nLocation: /dest\r\n"
+                        b"Content-Length: 0\r\n\r\n" % test.status
+                    )
+                    await stream.read_until_close()
+
+        self.server = RawServer()
+        self.server.add_sockets([listener])
+        self.client = SimpleAsyncHTTPClient(force_instance=True)
+
+    def tearDown(self):
+        self.client.close()
+        self.server.stop()
+        super().tearDown()
+
+    def producer(self, calls):
+        async def body_producer(write):
+            calls.append(None)
+            await write(self.BODY)
+
+        return body_producer
+
+    async def fetch(self, method: str, status: int, **kwargs) -> tuple[bytes, bytes]:
+        self.method = method
+        self.status = status
+        response = await self.client.fetch(
+            "http://127.0.0.1:%d/" % self.port, method=method, **kwargs
+        )
+        self.assertEqual(response.body, b"ok")
+        received = await self.received.get()
+        headers, _, body = received.partition(b"\r\n\r\n")
+        return headers, body
+
+    async def check_get_without_body(self, method: str, status: int, **kwargs):
+        headers, body = await self.fetch(method, status, **kwargs)
+        self.assertTrue(headers.startswith(b"GET /dest "), headers)
+        lower = headers.lower()
+        for name in [b"content-length", b"content-type", b"transfer-encoding"]:
+            self.assertNotIn(b"\r\n" + name + b":", lower)
+        self.assertNotIn(b"\r\nexpect:", lower)
+        self.assertEqual(body, b"")
+
+    @gen_test
+    async def test_body_producer(self):
+        # A POST with a body_producer follows a redirect to GET
+        # (this used to fail with "Body must be None for method GET").
+        for status in (301, 302, 303):
+            with self.subTest(status=status):
+                calls: list[None] = []
+                await self.check_get_without_body(
+                    "POST", status, body_producer=self.producer(calls)
+                )
+                self.assertEqual(len(calls), 1)
+
+    @gen_test
+    async def test_body_producer_nonstandard_methods(self):
+        # With allow_nonstandard_methods the producer used to be called
+        # again for the GET, and its output sent without framing.
+        cases = [("POST", 301), ("POST", 302), ("POST", 303)] + [
+            (method, 303) for method in ("PUT", "PATCH", "DELETE", "OTHER")
+        ]
+        for method, status in cases:
+            for content_length in (False, True):
+                with self.subTest(
+                    method=method, status=status, content_length=content_length
+                ):
+                    calls: list[None] = []
+                    headers = {}
+                    if content_length:
+                        headers["Content-Length"] = str(len(self.BODY))
+                    await self.check_get_without_body(
+                        method,
+                        status,
+                        body_producer=self.producer(calls),
+                        headers=headers,
+                        allow_nonstandard_methods=True,
+                    )
+                    self.assertEqual(len(calls), 1)
+
+    @gen_test
+    async def test_expect_100_continue(self):
+        for status in (301, 302, 303):
+            with self.subTest(status=status, body="static"):
+                await self.check_get_without_body(
+                    "POST", status, body=self.BODY, expect_100_continue=True
+                )
+            with self.subTest(status=status, body="producer"):
+                calls: list[None] = []
+                await self.check_get_without_body(
+                    "POST",
+                    status,
+                    body_producer=self.producer(calls),
+                    expect_100_continue=True,
+                    allow_nonstandard_methods=True,
+                )
+                # The producer runs only once the server asks for the body
+                # with a 100, which the redirecting server never does.
+                self.assertEqual(len(calls), 0)
+
+    @gen_test
+    async def test_expect_header(self):
+        # An Expect header set by hand is dropped as well.
+        await self.check_get_without_body(
+            "POST", 303, body=self.BODY, headers={"Expect": "100-continue"}
+        )
+
+    @gen_test
+    async def test_method_preserved(self):
+        # When the method is kept, so is the body, in every form.
+        chunked = b"a\r\n" + self.BODY + b"\r\n0\r\n\r\n"
+        cases = [("POST", 307), ("POST", 308)] + [
+            (method, status)
+            for method in ("PUT", "PATCH")
+            for status in (301, 302, 307, 308)
+        ]
+        for method, status in cases:
+            for expect in (False, True):
+                with self.subTest(method=method, status=status, expect=expect):
+                    headers, body = await self.fetch(
+                        method, status, body=self.BODY, expect_100_continue=expect
+                    )
+                    self.assertTrue(headers.startswith(method.encode() + b" /dest "))
+                    self.assertEqual(b"\r\nexpect:" in headers.lower(), expect, headers)
+                    self.assertEqual(body, self.BODY)
+                    calls: list[None] = []
+                    headers, body = await self.fetch(
+                        method,
+                        status,
+                        body_producer=self.producer(calls),
+                        expect_100_continue=expect,
+                    )
+                    self.assertEqual(body, chunked)
+                    # Once for the redirecting server (if it did not
+                    # answer before asking for the body), once for the
+                    # destination.
+                    self.assertEqual(len(calls), 1 if expect else 2)
+
+
 def gzip_members() -> list[bytes]:
     # Each member is bigger than the connection's chunk_size (64KB), so that
     # decompression goes through the max_length path of _GzipMessageDelegate.

@@ -347,9 +347,14 @@ def recursive_unicode(obj: Any) -> Any:
 # This regex should avoid those problems.
 # Use to_unicode instead of tornado.util.u - we don't want backslashes getting
 # processed as escapes.
+#
+# The protocol is limited to 32 characters. Unbounded, it made linkify
+# quadratic: in text like "a-a-a-...", every hyphen is a word boundary, and
+# from each one the protocol would scan to the end of the run looking for
+# a colon.
 _URL_RE = re.compile(
     to_unicode(
-        r"""\b((?:([\w-]+):(/{1,3})|www[.])(?:(?:(?:[^\s&()]|&amp;|&quot;)*(?:[^!"#$%&'()*+,.:;<=>?@\[\]^`{|}~\s]))|(?:\((?:[^\s&()]|&amp;|&quot;)*\)))+)"""  # noqa: E501
+        r"""\b((?:([\w-]{1,32}):(/{1,3})|www[.])(?:(?:(?:[^\s&()]|&amp;|&quot;)*(?:[^!"#$%&'()*+,.:;<=>?@\[\]^`{|}~\s]))|(?:\((?:[^\s&()]|&amp;|&quot;)*\)))+)"""  # noqa: E501
     )
 )
 
@@ -389,6 +394,10 @@ def linkify(
       linkified, e.g. ``linkify(text, permitted_protocols=["http", "ftp",
       "mailto"])``. It is very unsafe to include protocols such as
       ``javascript``.
+
+    .. versionchanged:: 6.6.2
+       Protocols longer than 32 characters are no longer linkified, even
+       if they are in ``permitted_protocols``.
     """
     if extra_params and not callable(extra_params):
         extra_params = " " + extra_params.strip()

@@ -211,10 +211,74 @@ linkify_tests: list[tuple[str | bytes, dict[str, Any], str]] = [
         {"extra_params": lambda href: '    rel="nofollow" class="external"  '},
         '<a href="http://www.external-link.com" rel="nofollow" class="external">www.external-link.com</a>',  # noqa: E501
     ),
+    # The examples from the linkify docstring.
+    (
+        "Hello http://tornadoweb.org!",
+        {},
+        'Hello <a href="http://tornadoweb.org">http://tornadoweb.org</a>!',
+    ),
+    (
+        "see ftp://example.com/x",
+        {"permitted_protocols": ["http", "ftp", "mailto"]},
+        'see <a href="ftp://example.com/x">ftp://example.com/x</a>',
+    ),
+    # Hyphenated words next to links (the protocol is limited to 32
+    # characters to keep linkify linear on long runs of these).
+    (
+        "a well-known site: http://example.com/a-b-c and www.x-y.com",
+        {},
+        'a well-known site: <a href="http://example.com/a-b-c">http://example.com/a-b-c</a>'  # noqa: E501
+        ' and <a href="http://www.x-y.com">www.x-y.com</a>',
+    ),
+    (
+        "a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-pq-r-s-t http://example.com",
+        {},
+        'a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-pq-r-s-t <a href="http://example.com">http://example.com</a>',  # noqa: E501
+    ),
+    ("a-www.example.com", {}, 'a-<a href="http://www.example.com">www.example.com</a>'),
+    (
+        "--http://example.com",
+        {},
+        '--<a href="http://example.com">http://example.com</a>',
+    ),
+    # A protocol that runs into the word before it is not a known protocol.
+    ("x-http://example.com", {}, "x-http://example.com"),
+    ("x" + "-" * 27 + "http://example.com", {}, "x" + "-" * 27 + "http://example.com"),
+    # When that word is too long to be part of the protocol, the URL after
+    # it is linked (before 6.6.2 it was left as text).
+    (
+        "x" + "-" * 29 + "http://example.com",
+        {},
+        "x" + "-" * 29 + '<a href="http://example.com">http://example.com</a>',
+    ),
+    # Protocols up to 32 characters are linked if permitted.
+    (
+        "a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-pq://example.com",
+        {"permitted_protocols": ["a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-pq"]},
+        '<a href="a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-pq://example.com">a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-pq://example.com</a>',  # noqa: E501
+    ),
+    (
+        "p" * 32 + "://x",
+        {"permitted_protocols": ["p" * 32]},
+        '<a href="%s://x">%s://x</a>' % ("p" * 32, "p" * 32),
+    ),
+    ("p" * 33 + "://x", {"permitted_protocols": ["p" * 33]}, "p" * 33 + "://x"),
+    # Text after a word too long to be a protocol is no longer swallowed
+    # as part of an unknown protocol's URL (before 6.6.2 this was all text).
+    (
+        "a" * 33 + "://www.example.com",
+        {},
+        "a" * 33 + '://<a href="http://www.example.com">www.example.com</a>',
+    ),
 ]
 
 
-from tornado.test.util import TestCase, assert_memory_budget, skipNotCPython
+from tornado.test.util import (
+    TestCase,
+    assert_linear_scaling,
+    assert_memory_budget,
+    skipNotCPython,
+)
 
 
 class EscapeTestCase(TestCase):
@@ -236,6 +300,20 @@ class EscapeTestCase(TestCase):
         for unescaped, escaped in tests:
             self.assertEqual(utf8(xhtml_escape(unescaped)), utf8(escaped))
             self.assertEqual(utf8(unescaped), utf8(xhtml_unescape(escaped)))
+
+    def test_linkify_scaling(self):
+        # Runs of hyphenated words used to take quadratic time.
+        cases = ["a-", "0-", "-1", "\u00e9-"]
+        for unit in cases:
+            for suffix in ["", ":"]:
+                with self.subTest(unit=unit, suffix=suffix):
+                    assert_linear_scaling(
+                        lambda n: tornado.escape.linkify(unit * n + suffix),
+                        1_000,
+                        10_000,
+                        max_ratio=20,
+                        msg="linkify is not linear",
+                    )
 
     @skipNotCPython
     def test_memory_budget(self):

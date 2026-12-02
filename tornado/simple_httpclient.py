@@ -754,11 +754,17 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
             ):
                 new_request.method = "GET"
                 new_request.body = None  # type: ignore
+                # Drop the body in every form: a body_producer would
+                # otherwise be called again, and the Expect header
+                # would ask for a body that is no longer sent.
+                new_request.body_producer = None
+                new_request.expect_100_continue = False
                 for h in [
                     "Content-Length",
                     "Content-Type",
                     "Content-Encoding",
                     "Transfer-Encoding",
+                    "Expect",
                 ]:
                     try:
                         del new_request.headers[h]

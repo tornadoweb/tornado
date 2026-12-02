@@ -64,6 +64,16 @@ Backwards-incompatible changes
     (This change is also in Tornado 6.6.2.)
 
 - ``tornado.auth.OpenIdMixin`` has been removed (it was deprecated in Tornado 6.6).
+- `.OAuthMixin.authorize_redirect` and `.TwitterMixin.authenticate_redirect` now raise
+  `ValueError` if ``callback_uri`` is a relative URL (including a scheme-relative one
+  such as ``//example.com/login``) with OAuth 1.0a. A relative callback was resolved
+  against the request's ``Host`` header, which the client chooses, so an attacker could
+  get a request token whose callback pointed to their own site and, with a provider that
+  accepts the callback given in the request, log in to the application as the user who
+  approved it. Pass the full URL of your callback handler, built from your application's
+  configuration (not from the request, so not ``self.request.full_url()``). Absolute URLs,
+  ``"oob"``, and omitting ``callback_uri`` work as before. (This change is also in Tornado
+  6.6.2.) `GHSA-qg25-9j46-q7p4 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-qg25-9j46-q7p4>`_.
 - `.HTTPServer`'s new ``header_timeout`` defaults to 60 seconds. Previously a client could
   take up to ``idle_connection_timeout`` (one hour by default) to send its headers.
   Applications that expect very slow clients can raise it.
@@ -177,6 +187,18 @@ Type annotation changes
 - IDN hostnames are now supported (see "Backwards-incompatible changes" above for how they
   are converted).
 - Debug messages from libcurl that are not valid UTF-8 no longer cause errors.
+
+`tornado.escape`
+~~~~~~~~~~~~~~~~
+
+- `.linkify` no longer takes quadratic time on text with long runs of hyphenated words,
+  which could block the event loop for seconds in applications that pass it user input.
+  As a result, protocols longer than 32 characters are no longer linkified (even if they
+  are in ``permitted_protocols``), and text after a word of more than 32 letters, digits,
+  hyphens or underscores followed by a colon (previously treated as an unknown protocol and
+  left alone) may now be linkified, such as a ``www.`` or ``http://`` URL inside it or
+  after a long run of hyphens. This fix is also in 6.6.2.
+  `GHSA-f7gj-7hhr-3588 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-f7gj-7hhr-3588>`_.
 
 `tornado.httpclient`
 ~~~~~~~~~~~~~~~~~~~~
@@ -307,6 +329,13 @@ Type annotation changes
   response no longer makes the client send the request body again. Previously each
   ``100 Continue`` re-ran the ``body_producer`` and wrote the body (and, for chunked
   bodies, the final chunk) again; with a ``Content-Length`` the request failed instead.
+- When a redirect changes the request method to ``GET`` (a 303 redirect, or a 301 or 302
+  redirect of a ``POST``), the ``body_producer`` is no longer used for the new request, and
+  it no longer has an ``Expect: 100-continue`` header. Previously a request with a
+  ``body_producer`` failed with ``ValueError`` on such a redirect, or with
+  ``allow_nonstandard_methods=True`` sent the body again, unframed, after the ``GET``
+  request's headers. This fix is also in 6.6.2.
+  `GHSA-hgp3-38vh-pv72 <https://github.com/tornadoweb/tornado/security/advisories/GHSA-hgp3-38vh-pv72>`_.
 
 `tornado.tcpclient`
 ~~~~~~~~~~~~~~~~~~~
