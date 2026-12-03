@@ -280,6 +280,52 @@ class HTTP1ConnectionTest(AsyncTestCase):
                     self.assertIn(b"500 Internal Server Error", resp)
 
     @gen_test
+    def test_write_headers_no_body_status_framing(self):
+        # A 1xx or 204 response must not have Content-Length or
+        # Transfer-Encoding (RFC 9110 sections 8.6 and 6.1). A zero
+        # Content-Length is dropped; anything else is replaced with a 500.
+        cases = [
+            (code, headers, ok)
+            for code in (103, 204)
+            for headers, ok in [
+                ({}, True),
+                ({"Content-Length": "0"}, True),
+                ({"Content-Length": "4"}, False),
+                ({"Content-Length": "x"}, False),
+                ({"Transfer-Encoding": "chunked"}, False),
+            ]
+        ]
+        for i, (code, headers, ok) in enumerate(cases):
+            if i > 0:
+                yield self._make_streams()
+            with self.subTest(code=code, headers=headers):
+                conn = HTTP1Connection(self.server_stream, False)
+                start_line = httputil.ResponseStartLine("HTTP/1.1", code, "")
+
+                class Delegate(HTTPMessageDelegate):
+                    def finish(self):
+                        conn.write_headers(start_line, httputil.HTTPHeaders(headers))
+                        if code == 103:
+                            conn.write_headers(
+                                httputil.ResponseStartLine("HTTP/1.1", 200, "OK"),
+                                httputil.HTTPHeaders({"Content-Length": "0"}),
+                            )
+                        conn.finish()
+
+                yield self.client_stream.write(b"GET / HTTP/1.1\r\n\r\n")
+                if ok:
+                    yield conn.read_response(Delegate())
+                    resp = yield self.client_stream.read_until_regex(b"\r\n\r\n")
+                    self.assertTrue(resp.startswith(b"HTTP/1.1 %d " % code), resp)
+                    self.assertNotIn(b"content-length", resp.lower())
+                    self.assertNotIn(b"transfer-encoding", resp.lower())
+                else:
+                    with ExpectLog(gen_log, "Exception in write_headers"):
+                        yield conn.read_response(Delegate())
+                        resp = yield self.client_stream.read_until_regex(b"\r\n\r\n")
+                    self.assertIn(b"500 Internal Server Error", resp)
+
+    @gen_test
     def test_write_headers_invalid_header_name(self):
         # CR or LF in a header name (which HTTPHeaders would have rejected)
         # gets the same treatment as in a value.
@@ -386,6 +432,141 @@ class HTTP1ConnectionTest(AsyncTestCase):
                 headers = httputil.HTTPHeaders({"X-Test": valid_val})
                 fut = client_conn.write_headers(start_line, headers)
                 yield fut
+
+    @gen_test
+    def test_client_body_requires_framing(self):
+        # Without Content-Length or chunked encoding a request has no body
+        # (RFC 9112 section 6.3), so writing one is an error. Without
+        # has_body, POST, PUT and PATCH are chunked and other methods are not.
+        cases = [(m, False) for m in ("GET", "POST", "PUT", "DELETE", "OTHER")] + [
+            (m, None) for m in ("GET", "DELETE", "OTHER")
+        ]
+        for method, has_body in cases:
+            for in_headers in (False, True):
+                with self.subTest(
+                    method=method, has_body=has_body, in_headers=in_headers
+                ):
+                    yield self._make_streams()
+                    conn = HTTP1Connection(self.client_stream, True)
+                    start_line = httputil.RequestStartLine(method, "/", "HTTP/1.1")
+                    headers = httputil.HTTPHeaders({"Host": "example.com"})
+                    with self.assertRaises(httputil.HTTPOutputError):
+                        if in_headers:
+                            yield conn.write_headers(
+                                start_line, headers, b"body", has_body=has_body
+                            )
+                        else:
+                            yield conn.write_headers(
+                                start_line, headers, has_body=has_body
+                            )
+                            yield conn.write(b"body")
+                    self.assertTrue(self.client_stream.closed())
+                    data = yield self.server_stream.read_until_close()
+                    self.assertNotIn(b"body", data)
+
+    @gen_test
+    def test_client_no_body(self):
+        # has_body=False sends no framing headers, even for POST.
+        for method in ("GET", "POST"):
+            with self.subTest(method=method):
+                yield self._make_streams()
+                conn = HTTP1Connection(self.client_stream, True)
+                yield conn.write_headers(
+                    httputil.RequestStartLine(method, "/", "HTTP/1.1"),
+                    httputil.HTTPHeaders({"Host": "example.com"}),
+                    has_body=False,
+                )
+                conn.finish()
+                self.client_stream.close()
+                data = yield self.server_stream.read_until_close()
+                self.assertEqual(
+                    data,
+                    method.encode() + b" / HTTP/1.1\r\nHost: example.com\r\n\r\n",
+                )
+
+    @gen_test
+    def test_client_chunked(self):
+        # A body without Content-Length is chunked when has_body is true
+        # (for any method), or when it is omitted for POST, PUT and PATCH.
+        cases = [(m, True) for m in ("GET", "POST", "DELETE", "OTHER")] + [
+            (m, None) for m in ("POST", "PUT", "PATCH")
+        ]
+        for method, has_body in cases:
+            with self.subTest(method=method, has_body=has_body):
+                yield self._make_streams()
+                conn = HTTP1Connection(self.client_stream, True)
+                yield conn.write_headers(
+                    httputil.RequestStartLine(method, "/", "HTTP/1.1"),
+                    httputil.HTTPHeaders({"Host": "example.com"}),
+                    has_body=has_body,
+                )
+                yield conn.write(b"body")
+                conn.finish()
+                self.client_stream.close()
+                data = yield self.server_stream.read_until_close()
+                self.assertEqual(
+                    data,
+                    method.encode() + b" / HTTP/1.1\r\nHost: example.com\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n4\r\nbody\r\n0\r\n\r\n",
+                )
+
+    @gen_test
+    def test_client_content_length(self):
+        # Content-Length takes precedence over has_body's chunking.
+        conn = HTTP1Connection(self.client_stream, True)
+        yield conn.write_headers(
+            httputil.RequestStartLine("DELETE", "/", "HTTP/1.1"),
+            httputil.HTTPHeaders({"Host": "example.com", "Content-Length": "4"}),
+            has_body=True,
+        )
+        yield conn.write(b"body")
+        conn.finish()
+        self.client_stream.close()
+        data = yield self.server_stream.read_until_close()
+        self.assertEqual(
+            data,
+            b"DELETE / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4"
+            b"\r\n\r\nbody",
+        )
+
+    @gen_test
+    def test_server_no_body_responses(self):
+        # Responses to HEAD, and 1xx, 204 and 304 responses, end after the
+        # headers whatever their Content-Length (RFC 9112 section 6.3), so
+        # writing a body for them is an error.
+        cases = [
+            ("HEAD", 200, {}),
+            ("HEAD", 200, {"Content-Length": "4"}),
+            ("GET", 204, {}),
+            ("GET", 204, {"Content-Length": "0"}),
+            ("GET", 304, {"Content-Length": "4"}),
+        ]
+        for method, code, headers in cases:
+            with self.subTest(method=method, code=code, headers=headers):
+                yield self._make_streams()
+                conn = HTTP1Connection(self.server_stream, False)
+                result = []
+
+                class Delegate(HTTPMessageDelegate):
+                    def finish(self):
+                        conn.write_headers(
+                            httputil.ResponseStartLine("HTTP/1.1", code, ""),
+                            httputil.HTTPHeaders(headers),
+                        )
+                        try:
+                            conn.write(b"body")
+                        except httputil.HTTPOutputError as e:
+                            result.append(e)
+
+                yield self.client_stream.write(
+                    method.encode() + b" / HTTP/1.1\r\nConnection: close\r\n\r\n"
+                )
+                yield conn.read_response(Delegate())
+                self.assertEqual(len(result), 1)
+                yield self.client_stream.read_until(b"\r\n\r\n")
+                # The connection is closed without sending the body.
+                with self.assertRaises(StreamClosedError):
+                    yield self.client_stream.read_bytes(1, partial=True)
 
     @gen_test
     def test_write_headers_invalid_1xx_then_final_response(self):

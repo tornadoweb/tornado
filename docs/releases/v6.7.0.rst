@@ -116,6 +116,24 @@ Backwards-incompatible changes
   them, so fetching the same request again (for example, after changing its URL or clearing
   its credentials) could send the previous request's ``Host`` and ``Authorization``.
   ``HTTPResponse.request`` is now that copy, not the caller's object.
+- `.HTTP1Connection` now raises `.HTTPOutputError` when a body is written for a client
+  request that has neither ``Content-Length`` nor chunked encoding. Previously the body
+  was sent without framing, and the server would read it as the start of another request.
+  `.HTTPConnection.write_headers` has a new ``has_body`` argument to say whether a request
+  has a body; without it, only ``POST``, ``PUT``, and ``PATCH`` requests are chunked, as
+  before. ``simple_httpclient`` passes it, so a ``body_producer`` without a
+  ``Content-Length`` header is now chunked for every method (including ``DELETE`` and
+  other methods allowed with ``allow_nonstandard_methods``; previously the body was sent
+  unframed and a compliant server saw an empty body). A ``POST``, ``PUT``, or ``PATCH``
+  sent without a body (with ``allow_nonstandard_methods``) now has ``Content-Length: 0``
+  instead of an empty chunked body. `.HTTPConnection` implementations outside Tornado
+  must accept the new keyword argument to be used with ``simple_httpclient``.
+- `.HTTP1Connection` now treats 204 and 1xx responses like responses to ``HEAD`` and 304
+  responses: they end after the headers (RFC 9112 section 6.3), and writing a body for
+  them raises `.HTTPOutputError`. Previously the body was written to the connection.
+  A ``Content-Length: 0`` header in such a response is now removed, and a non-zero
+  ``Content-Length`` or any ``Transfer-Encoding`` is an error (RFC 9110 section 8.6), so
+  the response is replaced with a 500 like other invalid responses.
 - ``simple_httpclient`` now raises `ValueError` for URLs that contain spaces or control
   characters, as ``http.client`` and curl do. Previously some of these characters were
   silently removed and others were sent as-is, producing a malformed request line.
@@ -427,6 +445,13 @@ Type annotation changes
 - `.WSGIContainer` now discards the response body for ``HEAD`` requests. Previously a WSGI
   application that returned a body for ``HEAD`` (such as Django) caused the connection to
   fail.
+- `.WSGIContainer` now discards the response body for 304 responses, as for ``HEAD``
+  requests. Previously the connection was closed without sending a response.
+- `.WSGIContainer` no longer adds ``Content-Length`` or a default ``Content-Type`` to 1xx
+  and 204 responses, and a 1xx or 204 response with a body (or with a non-zero
+  ``Content-Length`` or a ``Transfer-Encoding``) is replaced with a
+  ``500 Internal Server Error``. Previously the body was sent, which broke the framing of
+  any later responses on the connection.
 - `.WSGIContainer` now parses the ``Host`` header correctly for IPv6 addresses.
 - An invalid status line or header from a WSGI application now results in a
   ``500 Internal Server Error`` instead of a malformed response.
