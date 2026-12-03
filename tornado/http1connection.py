@@ -500,6 +500,27 @@ class HTTP1Connection(httputil.HTTPConnection):
                 raise ValueError(
                     "Illegal characters in reason phrase: %r" % (start_line[2],)
                 )
+            code = start_line[1]
+            if code == 204 or 100 <= code < 200:
+                # These responses never have a body (RFC 9112 section 6.3),
+                # and a server MUST NOT send Content-Length or
+                # Transfer-Encoding in them (RFC 9110 sections 8.6 and
+                # 6.1). A recipient that honored them could mis-frame what
+                # follows. A zero Content-Length is harmless and common, so
+                # it is dropped; anything else is an error.
+                if "Transfer-Encoding" in headers:
+                    raise ValueError(
+                        "Transfer-Encoding not allowed in %d response" % code
+                    )
+                if "Content-Length" in headers:
+                    if any(
+                        parse_int(v.strip(httputil.HTTP_WHITESPACE)) != 0
+                        for v in headers.get_list("Content-Length")
+                    ):
+                        raise ValueError(
+                            "Content-Length must be 0 in %d response" % code
+                        )
+                    del headers["Content-Length"]
         # Header names and values are validated by HTTPHeaders, where the
         # error points at the code that set them. This only protects what
         # goes on the wire, for headers that got past HTTPHeaders some other

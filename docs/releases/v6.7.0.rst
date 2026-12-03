@@ -129,6 +129,10 @@ Backwards-incompatible changes
 - `.HTTP1Connection` now treats 204 and 1xx responses like responses to ``HEAD`` and 304
   responses: they end after the headers (RFC 9112 section 6.3), and writing a body for
   them raises `.HTTPOutputError`. Previously the body was written to the connection.
+  A ``Content-Length: 0`` header in such a response is now removed, and a non-zero
+  ``Content-Length`` or any ``Transfer-Encoding`` is an error (RFC 9110 section 8.6), so
+  the response is replaced with a 500 like other invalid responses. This also applies to
+  responses from `.WSGIContainer`.
 - ``simple_httpclient`` now raises `ValueError` for URLs that contain spaces or control
   characters, as ``http.client`` and curl do. Previously some of these characters were
   silently removed and others were sent as-is, producing a malformed request line.

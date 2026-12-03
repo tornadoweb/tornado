@@ -280,6 +280,52 @@ class HTTP1ConnectionTest(AsyncTestCase):
                     self.assertIn(b"500 Internal Server Error", resp)
 
     @gen_test
+    def test_write_headers_no_body_status_framing(self):
+        # A 1xx or 204 response must not have Content-Length or
+        # Transfer-Encoding (RFC 9110 sections 8.6 and 6.1). A zero
+        # Content-Length is dropped; anything else is replaced with a 500.
+        cases = [
+            (code, headers, ok)
+            for code in (103, 204)
+            for headers, ok in [
+                ({}, True),
+                ({"Content-Length": "0"}, True),
+                ({"Content-Length": "4"}, False),
+                ({"Content-Length": "x"}, False),
+                ({"Transfer-Encoding": "chunked"}, False),
+            ]
+        ]
+        for i, (code, headers, ok) in enumerate(cases):
+            if i > 0:
+                yield self._make_streams()
+            with self.subTest(code=code, headers=headers):
+                conn = HTTP1Connection(self.server_stream, False)
+                start_line = httputil.ResponseStartLine("HTTP/1.1", code, "")
+
+                class Delegate(HTTPMessageDelegate):
+                    def finish(self):
+                        conn.write_headers(start_line, httputil.HTTPHeaders(headers))
+                        if code == 103:
+                            conn.write_headers(
+                                httputil.ResponseStartLine("HTTP/1.1", 200, "OK"),
+                                httputil.HTTPHeaders({"Content-Length": "0"}),
+                            )
+                        conn.finish()
+
+                yield self.client_stream.write(b"GET / HTTP/1.1\r\n\r\n")
+                if ok:
+                    yield conn.read_response(Delegate())
+                    resp = yield self.client_stream.read_until_regex(b"\r\n\r\n")
+                    self.assertTrue(resp.startswith(b"HTTP/1.1 %d " % code), resp)
+                    self.assertNotIn(b"content-length", resp.lower())
+                    self.assertNotIn(b"transfer-encoding", resp.lower())
+                else:
+                    with ExpectLog(gen_log, "Exception in write_headers"):
+                        yield conn.read_response(Delegate())
+                        resp = yield self.client_stream.read_until_regex(b"\r\n\r\n")
+                    self.assertIn(b"500 Internal Server Error", resp)
+
+    @gen_test
     def test_write_headers_invalid_header_name(self):
         # CR or LF in a header name (which HTTPHeaders would have rejected)
         # gets the same treatment as in a value.
@@ -492,7 +538,7 @@ class HTTP1ConnectionTest(AsyncTestCase):
             ("HEAD", 200, {}),
             ("HEAD", 200, {"Content-Length": "4"}),
             ("GET", 204, {}),
-            ("GET", 204, {"Content-Length": "4"}),
+            ("GET", 204, {"Content-Length": "0"}),
             ("GET", 304, {"Content-Length": "4"}),
         ]
         for method, code, headers in cases:
