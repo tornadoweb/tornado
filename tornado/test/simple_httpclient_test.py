@@ -156,6 +156,22 @@ class EchoPostHandler(RequestHandler):
         self.write(self.request.body)
 
 
+class EchoFramingHandler(RequestHandler):
+    SUPPORTED_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OTHER")
+
+    def _echo(self):
+        self.write(
+            {
+                "method": self.request.method,
+                "content_length": self.request.headers.get("Content-Length"),
+                "transfer_encoding": self.request.headers.get("Transfer-Encoding"),
+                "body": to_unicode(self.request.body),
+            }
+        )
+
+    post = put = patch = delete = other = _echo
+
+
 @stream_request_body
 class RespondInPrepareHandler(RequestHandler):
     def prepare(self):
@@ -209,6 +225,7 @@ class SimpleHTTPClientTestMixin(AsyncTestCase):
                 url("/host_echo", HostEchoHandler),
                 url("/no_content_length", NoContentLengthHandler),
                 url("/echo_post", EchoPostHandler),
+                url("/echo_framing", EchoFramingHandler),
                 url("/respond_in_prepare", RespondInPrepareHandler),
                 url("/redirect", RedirectHandler),
                 url("/user_agent", UserAgentHandler),
@@ -531,6 +548,56 @@ class SimpleHTTPClientTestMixin(AsyncTestCase):
         response = self.fetch("/echo_post", method="POST", body_producer=body_producer)
         response.rethrow()
         self.assertEqual(response.body, b"12345678")
+
+    def fetch_framing(self, method, **kwargs):
+        response = self.fetch(
+            "/echo_framing", method=method, allow_nonstandard_methods=True, **kwargs
+        )
+        response.rethrow()
+        return json_decode(response.body)
+
+    def test_body_producer_chunked_any_method(self):
+        # Without a Content-Length, a body_producer's output is chunked
+        # whatever the method. (It used to be chunked only for POST, PUT
+        # and PATCH, and sent without framing for other methods.)
+        for method in ("POST", "PUT", "PATCH", "DELETE", "OTHER"):
+            with self.subTest(method=method):
+                result = self.fetch_framing(
+                    method, body_producer=self.async_body_producer
+                )
+                self.assertEqual(result["method"], method)
+                self.assertEqual(result["transfer_encoding"], "chunked")
+                self.assertIsNone(result["content_length"])
+                self.assertEqual(result["body"], "12345678")
+
+    def test_body_producer_content_length_any_method(self):
+        for method in ("POST", "DELETE", "OTHER"):
+            with self.subTest(method=method):
+                result = self.fetch_framing(
+                    method,
+                    body_producer=self.async_body_producer,
+                    headers={"Content-Length": "8"},
+                )
+                self.assertIsNone(result["transfer_encoding"])
+                self.assertEqual(result["content_length"], "8")
+                self.assertEqual(result["body"], "12345678")
+
+    def test_no_body_framing(self):
+        # With allow_nonstandard_methods, POST, PUT and PATCH may be sent
+        # without a body. They get an explicit empty body, while other
+        # methods get no framing headers at all.
+        for method in ("POST", "PUT", "PATCH"):
+            with self.subTest(method=method):
+                result = self.fetch_framing(method)
+                self.assertEqual(result["content_length"], "0")
+                self.assertIsNone(result["transfer_encoding"])
+                self.assertEqual(result["body"], "")
+        for method in ("DELETE", "OTHER"):
+            with self.subTest(method=method):
+                result = self.fetch_framing(method)
+                self.assertIsNone(result["content_length"])
+                self.assertIsNone(result["transfer_encoding"])
+                self.assertEqual(result["body"], "")
 
     def test_native_body_producer_content_length(self):
         async def body_producer(write):

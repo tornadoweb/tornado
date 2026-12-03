@@ -212,6 +212,9 @@ class HTTP1Connection(httputil.HTTPConnection):
         # While reading a body with a content-length, this is the
         # amount left to read.
         self._expected_content_remaining: int | None = None
+        # True if this is a request with neither Content-Length nor chunked
+        # encoding, so its body must be empty.
+        self._unframed_request = False
         # A Future for our outgoing writes, returned by IOStream.write.
         self._pending_write: Future[None] | None = None
 
@@ -515,6 +518,8 @@ class HTTP1Connection(httputil.HTTPConnection):
         start_line: httputil.RequestStartLine | httputil.ResponseStartLine,
         headers: httputil.HTTPHeaders,
         chunk: bytes | None = None,
+        *,
+        has_body: bool | None = None,
     ) -> "Future[None]":
         """Implements `.HTTPConnection.write_headers`."""
         if not self.is_client:
@@ -561,26 +566,30 @@ class HTTP1Connection(httputil.HTTPConnection):
             return self._write_headers(start_line, headers, chunk)
         else:
             self._validate_headers(start_line, headers)
-            return self._write_headers(start_line, headers, chunk)
+            return self._write_headers(start_line, headers, chunk, has_body)
 
     def _write_headers(
         self,
         start_line: httputil.RequestStartLine | httputil.ResponseStartLine,
         headers: httputil.HTTPHeaders,
         chunk: bytes | None = None,
+        has_body: bool | None = None,
     ) -> "Future[None]":
         lines = []
         if self.is_client:
             assert isinstance(start_line, httputil.RequestStartLine)
             self._request_start_line = start_line
             lines.append(utf8(f"{start_line[0]} {start_line[1]} HTTP/1.1"))
-            # Client requests with a non-empty body must have either a
-            # Content-Length or a Transfer-Encoding. If Content-Length is not
-            # present we'll add our Transfer-Encoding below.
-            self._chunking_output = (
-                start_line.method in ("POST", "PUT", "PATCH")
-                and "Content-Length" not in headers
-            )
+            # A request's body is framed by Content-Length or by
+            # Transfer-Encoding: chunked, and without either it is empty
+            # (RFC 9112 section 6.3). If the caller says a body is coming
+            # and gives no Content-Length, we chunk it. Writing a body
+            # without either is an error (see _format_chunk).
+            if has_body is None:
+                # The caller didn't say; guess from the method, as Tornado
+                # did before has_body was added.
+                has_body = start_line.method in ("POST", "PUT", "PATCH")
+            self._chunking_output = has_body and "Content-Length" not in headers
         else:
             assert isinstance(start_line, httputil.ResponseStartLine)
             assert self._request_start_line is not None
@@ -622,13 +631,19 @@ class HTTP1Connection(httputil.HTTPConnection):
                 headers["Connection"] = "Keep-Alive"
         if self._chunking_output:
             headers["Transfer-Encoding"] = "chunked"
+        self._unframed_request = False
         if not self.is_client and (
             self._request_start_line.method == "HEAD"
-            or cast(httputil.ResponseStartLine, start_line).code == 304
+            or _response_has_no_body(cast(httputil.ResponseStartLine, start_line).code)
         ):
+            # These responses end after the headers, whatever their
+            # Content-Length (RFC 9112 section 6.3, rule 1).
             self._expected_content_remaining = 0
         elif "Content-Length" in headers:
             self._expected_content_remaining = parse_int(headers["Content-Length"])
+        elif self.is_client and not self._chunking_output:
+            self._expected_content_remaining = 0
+            self._unframed_request = True
         else:
             self._expected_content_remaining = None
         # TODO: headers are supposed to be of type str, but we still have some
@@ -665,6 +680,11 @@ class HTTP1Connection(httputil.HTTPConnection):
             if self._expected_content_remaining < 0:
                 # Close the stream now to stop further framing errors.
                 self.stream.close()
+                if self._unframed_request:
+                    raise httputil.HTTPOutputError(
+                        "Request body requires a Content-Length or "
+                        "Transfer-Encoding: chunked header"
+                    )
                 raise httputil.HTTPOutputError(
                     "Tried to write more data than Content-Length"
                 )
@@ -1130,6 +1150,14 @@ def parse_hex_int(s: str) -> int:
     if HEXDIGITS.fullmatch(s) is None:
         raise ValueError("not a hexadecimal integer: %r" % s)
     return int(s, 16)
+
+
+def _response_has_no_body(code: int) -> bool:
+    """Returns true if a response with this status code never has a body.
+
+    See RFC 9112 section 6.3, rule 1 (responses to HEAD are the other case).
+    """
+    return code in (204, 304) or 100 <= code < 200
 
 
 def is_transfer_encoding_chunked(headers: httputil.HTTPHeaders) -> bool:
