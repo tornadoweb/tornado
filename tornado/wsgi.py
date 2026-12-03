@@ -187,7 +187,17 @@ class WSGIContainer:
             headers: list[tuple[str, str]] = data["headers"]
             header_set = {k.lower() for (k, v) in headers}
             body = escape.utf8(body)
-            if status_code != 304:
+            # 1xx, 204 and 304 responses have no body (RFC 9112 section 6.3).
+            # A body for 304 is dropped, like one for HEAD, because it is the
+            # body of the cached response; for 1xx and 204 it is an error in
+            # the application. Content-Length and Transfer-Encoding headers in
+            # 1xx and 204 responses are checked by the HTTPConnection.
+            no_body = status_code in (204, 304) or 100 <= status_code < 200
+            if body and (status_code == 204 or 100 <= status_code < 200):
+                raise ValueError(
+                    "WSGI application returned a body for a %d response" % status_code
+                )
+            if not no_body:
                 if "content-length" not in header_set:
                     headers.append(("Content-Length", str(len(body))))
                 if "content-type" not in header_set:
@@ -199,10 +209,10 @@ class WSGIContainer:
             header_obj = httputil.HTTPHeaders()
             for key, value in headers:
                 header_obj.add(key, value)
-            if request.method == "HEAD":
-                # Like RequestHandler, send only the headers for HEAD requests.
-                # Many WSGI applications return the full body and leave it to
-                # the server to discard it.
+            if request.method == "HEAD" or no_body:
+                # Like RequestHandler, send only the headers for HEAD requests
+                # and 304 responses. Many WSGI applications return the full
+                # body and leave it to the server to discard it.
                 body = b""
             assert request.connection is not None
             response_written = True
