@@ -341,10 +341,6 @@ class WebSocketTest(WebSocketBaseTestCase):
         # These tests require HTTP/1; force the use of SimpleAsyncHTTPClient.
         return SimpleAsyncHTTPClient()
 
-    def tearDown(self):
-        super().tearDown()
-        RequestHandler._template_loaders.clear()
-
     def test_http_request(self):
         # WS server, HTTP client.
         response = self.fetch("/echo")

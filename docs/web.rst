@@ -305,8 +305,9 @@
          * ``template_loader``: Assign to an instance of
            `tornado.template.BaseLoader` to customize template loading.
            If this setting is used the ``template_path`` and ``autoescape``
-           settings are ignored.  Can be further customized by overriding
-           `RequestHandler.create_template_loader`.
+           settings are ignored. This is the preferred way to fully customize
+           template loading. (Overriding `RequestHandler.create_template_loader`
+           is deprecated.)
          * ``template_whitespace``: Controls handling of whitespace in
            templates; see `tornado.template.filter_whitespace` for allowed
            values. New in Tornado 4.3.
