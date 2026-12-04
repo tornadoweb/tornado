@@ -5377,7 +5377,7 @@ class TemplateLoaderCacheTest(TestCase):
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmpdir)
-        with open(os.path.join(self.tmpdir, "t.html"), "w") as f:
+        with open(os.path.join(self.tmpdir, "t.html"), "w", encoding="utf-8") as f:
             f.write("{{ x }}")
 
     def render(self, app, handler_class=RequestHandler, template="t.html", **kwargs):
@@ -5522,4 +5522,3 @@ class TemplateLoaderCacheTest(TestCase):
             self.assertEqual(self.render(app, x="a"), "a")
         finally:
             RequestHandler._template_loaders.clear()
-
