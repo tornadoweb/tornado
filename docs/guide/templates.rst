@@ -25,7 +25,9 @@ if you have different template paths for different handlers).
 
 To load templates from a non-filesystem location, subclass
 `tornado.template.BaseLoader` and pass an instance as the
-``template_loader`` application setting.
+``template_loader`` application setting. Template loaders are cached
+per `.Application`, so applications in the same process never share
+loaders (or compiled templates).
 
 Compiled templates are cached by default; to turn off this caching
 and reload templates so changes to the underlying files are always

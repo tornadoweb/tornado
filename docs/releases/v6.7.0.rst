@@ -163,6 +163,10 @@ Deprecation notices
   ``cookie_secret`` to a dict of keys with the old secret as key version 1, and stop passing
   ``version``; existing version 1 cookies continue to validate with key version 1 (see
   below).
+- `.RequestHandler.create_template_loader` is deprecated and emits a `DeprecationWarning`
+  when overridden. It is the wrong scope for customizing template loading; use the
+  ``template_loader`` application setting instead (``template_path`` remains as a simple
+  default).
 
 Type annotation changes
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -367,6 +371,17 @@ Type annotation changes
 `tornado.web`
 ~~~~~~~~~~~~~
 
+- Template loaders are now cached per `.Application` instead of in a process-wide dict
+  keyed only by ``template_path``. Previously, whichever handler rendered first for a given
+  path decided the loader for every other `.Application` and handler in the process, so
+  settings such as ``autoescape``, ``template_whitespace`` and ``template_loader`` (and
+  `.RequestHandler.create_template_loader` overrides) could be silently ignored depending on
+  request order. Now the ``template_loader`` setting is used directly, and the default
+  loaders are keyed by the template path and the handler's ``create_template_loader``
+  implementation. ``compiled_template_cache=False`` now resets only the loaders of its own
+  `.Application`. As a consequence, multiple `.Application` instances in one process no
+  longer share compiled templates. ``RequestHandler._template_loaders`` remains as an
+  ignored attribute so that code that clears it continues to work.
 - The warning logged when :ref:`cross_origin_protection` rejects a request now includes the
   ``Host`` header the ``Origin`` was compared with, and suggests the ``trusted_origins``
   setting where that would help.

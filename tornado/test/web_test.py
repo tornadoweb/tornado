@@ -17,6 +17,7 @@ import socket
 import tempfile
 import typing
 import unittest
+import unittest.mock
 import urllib.parse
 import warnings
 from io import BytesIO
@@ -32,7 +33,12 @@ from tornado.escape import (
     utf8,
 )
 from tornado.httpclient import HTTPClientError
-from tornado.httputil import format_timestamp
+from tornado.httputil import (
+    HTTPHeaders,
+    HTTPServerRequest,
+    RequestStartLine,
+    format_timestamp,
+)
 from tornado.iostream import IOStream
 from tornado.locks import Event
 from tornado.log import app_log, gen_log
@@ -260,9 +266,6 @@ class FinalReturnTest(WebTestCase):
                 yield test.final_return
 
         class RenderHandler(RequestHandler):
-            def create_template_loader(self, path):
-                return DictLoader({"foo.html": "hi"})
-
             @gen.coroutine
             def get(self):
                 test.final_return = self.render("foo.html")
@@ -270,7 +273,7 @@ class FinalReturnTest(WebTestCase):
         return [("/finish", FinishHandler), ("/render", RenderHandler)]
 
     def get_app_kwargs(self):
-        return dict(template_path="FinalReturnTest")
+        return dict(template_loader=DictLoader({"foo.html": "hi"}))
 
     def test_finish_method_return_future(self):
         response = self.fetch(self.get_url("/finish"))
@@ -899,10 +902,6 @@ class WSGISafeWebTest(WebTestCase):
             autoescape="xhtml_escape",
             cookie_secret=self.COOKIE_SECRET,
         )
-
-    def tearDown(self):
-        super().tearDown()
-        RequestHandler._template_loaders.clear()
 
     def get_handlers(self):
         urls = [
@@ -3317,11 +3316,6 @@ class UIMethodUIModuleTest(SimpleHandlerTestCase):
             ui_modules={"MyModule": MyModule},
         )
 
-    def tearDown(self):
-        super().tearDown()
-        # TODO: fix template loader caching so this isn't necessary.
-        RequestHandler._template_loaders.clear()
-
     def test_ui_method(self):
         response = self.fetch("/?value=asdf")
         self.assertEqual(
@@ -3395,10 +3389,6 @@ class GetCurrentUserTest(WebTestCase):
                 "WithoutUserModule": WithoutUserModule,
             },
         )
-
-    def tearDown(self):
-        super().tearDown()
-        RequestHandler._template_loaders.clear()
 
     def get_handlers(self):
         class CurrentUserHandler(RequestHandler):
@@ -5379,3 +5369,156 @@ class AcceptLanguageTest(WebTestCase):
     def test_accept_language_invalid(self):
         response = self.fetch("/", headers={"Accept-Language": "fr-FR;q=-1"})
         self.assertEqual(response.headers["Content-Language"], "en-US")
+
+
+class TemplateLoaderCacheTest(TestCase):
+    """Template loaders are cached per Application, not per process."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir)
+        with open(os.path.join(self.tmpdir, "t.html"), "w") as f:
+            f.write("{{ x }}")
+
+    def render(self, app, handler_class=RequestHandler, template="t.html", **kwargs):
+        request = HTTPServerRequest(
+            start_line=RequestStartLine("GET", "/", "HTTP/1.1"),
+            headers=HTTPHeaders({"Host": "example.com"}),
+            connection=unittest.mock.Mock(),
+        )
+        handler = handler_class(app, request)
+        return handler.render_string(template, **kwargs).decode()
+
+    def test_same_path_different_settings(self):
+        # Whichever app renders first must not decide the loader for the other.
+        for order in [(0, 1), (1, 0)]:
+            apps = [
+                Application(template_path=self.tmpdir, autoescape=None),
+                Application(template_path=self.tmpdir),
+            ]
+            expected = ["<b>", "&lt;b&gt;"]
+            for i in order:
+                self.assertEqual(self.render(apps[i], x="<b>"), expected[i])
+
+    def test_apps_do_not_share_loaders(self):
+        app1 = Application(template_path=self.tmpdir)
+        app2 = Application(template_path=self.tmpdir)
+        self.render(app1, x="a")
+        self.assertEqual(len(app1._template_loader_cache), 1)
+        self.assertEqual(len(app2._template_loader_cache), 0)
+        self.render(app2, x="a")
+        loader1 = next(iter(app1._template_loader_cache.values()))
+        loader2 = next(iter(app2._template_loader_cache.values()))
+        self.assertIsNot(loader1, loader2)
+
+    def test_loader_reused_within_app(self):
+        app = Application(template_path=self.tmpdir)
+        self.render(app, x="a")
+        self.render(app, x="b")
+        self.assertEqual(len(app._template_loader_cache), 1)
+
+    def test_no_template_path(self):
+        # The fallback directory (the caller's) is cached per-app too.
+        app1 = Application(autoescape=None)
+        app2 = Application()
+        here = os.path.dirname(__file__)
+        for app in (app1, app2):
+            # utf8.html lives in the templates/ directory next to this file.
+            self.assertTrue(self.render(app, template="templates/utf8.html"))
+        (key1,) = app1._template_loader_cache
+        (key2,) = app2._template_loader_cache
+        self.assertEqual(key1[0], here)
+        self.assertEqual(key2[0], here)
+        self.assertIsNot(
+            app1._template_loader_cache[key1], app2._template_loader_cache[key2]
+        )
+
+    def test_template_loader_setting_bypasses_path_cache(self):
+        dict_loader = DictLoader({"t.html": "dict:{{ x }}"})
+        app_dict = Application(template_path=self.tmpdir, template_loader=dict_loader)
+        app_fs = Application(template_path=self.tmpdir)
+        # Filesystem app renders first, then the DictLoader app (and the
+        # reverse in a second pair) -- neither may take the other's loader.
+        self.assertEqual(self.render(app_fs, x="a"), "a")
+        self.assertEqual(self.render(app_dict, x="a"), "dict:a")
+        app_dict2 = Application(template_path=self.tmpdir, template_loader=dict_loader)
+        app_fs2 = Application(template_path=self.tmpdir)
+        self.assertEqual(self.render(app_dict2, x="a"), "dict:a")
+        self.assertEqual(self.render(app_fs2, x="a"), "a")
+        # The configured loader is used directly and never cached by path.
+        self.assertEqual(app_dict._template_loader_cache, {})
+
+    def test_create_template_loader_override_is_isolated(self):
+        class OverridingHandler(RequestHandler):
+            def create_template_loader(self, template_path):
+                return DictLoader({"t.html": "override:{{ x }}"})
+
+        for first, second in [
+            (RequestHandler, OverridingHandler),
+            (OverridingHandler, RequestHandler),
+        ]:
+            app = Application(template_path=self.tmpdir)
+            expected = {RequestHandler: "a", OverridingHandler: "override:a"}
+            with ignore_deprecation():
+                for cls in (first, second, first, second):
+                    self.assertEqual(self.render(app, cls, x="a"), expected[cls])
+            self.assertEqual(len(app._template_loader_cache), 2)
+
+    def test_create_template_loader_override_deprecated(self):
+        class OverridingHandler(RequestHandler):
+            def create_template_loader(self, template_path):
+                return DictLoader({"t.html": "override"})
+
+        app = Application(template_path=self.tmpdir)
+        with self.assertWarns(DeprecationWarning):
+            self.render(app, OverridingHandler)
+        # No warning when the default implementation is used.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.render(app, x="a")
+
+    def test_override_calling_super_honors_template_loader_setting(self):
+        class SuperHandler(RequestHandler):
+            def create_template_loader(self, template_path):
+                return super().create_template_loader(template_path)
+
+        app = Application(
+            template_path=self.tmpdir,
+            template_loader=DictLoader({"t.html": "dict"}),
+        )
+        with ignore_deprecation():
+            self.assertEqual(self.render(app, SuperHandler), "dict")
+
+    def test_compiled_template_cache_false_resets_only_own_app(self):
+        app_nocache = Application(
+            template_path=self.tmpdir, compiled_template_cache=False
+        )
+        app_cache = Application(template_path=self.tmpdir)
+        self.render(app_cache, x="a")
+        self.render(app_nocache, x="a")
+        loader_cache = next(iter(app_cache._template_loader_cache.values()))
+        loader_nocache = next(iter(app_nocache._template_loader_cache.values()))
+        self.assertTrue(loader_cache.templates)
+        self.assertTrue(loader_nocache.templates)
+        app_nocache._reset_template_loaders()
+        self.assertFalse(loader_nocache.templates)
+        self.assertTrue(loader_cache.templates)
+
+    def test_reset_includes_template_loader_setting(self):
+        loader = DictLoader({"t.html": "dict"})
+        app = Application(template_loader=loader)
+        self.render(app)
+        self.assertTrue(loader.templates)
+        app._reset_template_loaders()
+        self.assertFalse(loader.templates)
+
+    def test_legacy_attribute_is_ignored(self):
+        # Existing code may still clear (or even populate) this attribute.
+        RequestHandler._template_loaders.clear()
+        RequestHandler._template_loaders[self.tmpdir] = DictLoader({"t.html": "bad"})
+        try:
+            app = Application(template_path=self.tmpdir)
+            self.assertEqual(self.render(app, x="a"), "a")
+        finally:
+            RequestHandler._template_loaders.clear()
+
