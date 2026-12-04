@@ -5390,7 +5390,7 @@ class TemplateLoaderCacheTest(TestCase):
         return handler.render_string(template, **kwargs).decode()
 
     def test_same_path_different_settings(self):
-        # Whichever app renders first must not decide the loader for the other.
+        # The first app that renders must not set the loader for the other app.
         for order in [(0, 1), (1, 0)]:
             apps = [
                 Application(template_path=self.tmpdir, autoescape=None),
@@ -5418,12 +5418,12 @@ class TemplateLoaderCacheTest(TestCase):
         self.assertEqual(len(app._template_loader_cache), 1)
 
     def test_no_template_path(self):
-        # The fallback directory (the caller's) is cached per-app too.
+        # Tornado also caches the default directory (the caller directory) per app.
         app1 = Application(autoescape=None)
         app2 = Application()
         here = os.path.dirname(__file__)
         for app in (app1, app2):
-            # utf8.html lives in the templates/ directory next to this file.
+            # utf8.html is in the templates/ directory next to this file.
             self.assertTrue(self.render(app, template="templates/utf8.html"))
         (key1,) = app1._template_loader_cache
         (key2,) = app2._template_loader_cache
@@ -5437,15 +5437,16 @@ class TemplateLoaderCacheTest(TestCase):
         dict_loader = DictLoader({"t.html": "dict:{{ x }}"})
         app_dict = Application(template_path=self.tmpdir, template_loader=dict_loader)
         app_fs = Application(template_path=self.tmpdir)
-        # Filesystem app renders first, then the DictLoader app (and the
-        # reverse in a second pair) -- neither may take the other's loader.
+        # The filesystem app renders first, then the DictLoader app (and in
+        # reverse order in the second pair). Neither app can use the other
+        # app's loader.
         self.assertEqual(self.render(app_fs, x="a"), "a")
         self.assertEqual(self.render(app_dict, x="a"), "dict:a")
         app_dict2 = Application(template_path=self.tmpdir, template_loader=dict_loader)
         app_fs2 = Application(template_path=self.tmpdir)
         self.assertEqual(self.render(app_dict2, x="a"), "dict:a")
         self.assertEqual(self.render(app_fs2, x="a"), "a")
-        # The configured loader is used directly and never cached by path.
+        # Tornado uses the configured loader directly and does not cache it by path.
         self.assertEqual(app_dict._template_loader_cache, {})
 
     def test_create_template_loader_override_is_isolated(self):
@@ -5472,7 +5473,7 @@ class TemplateLoaderCacheTest(TestCase):
         app = Application(template_path=self.tmpdir)
         with self.assertWarns(DeprecationWarning):
             self.render(app, OverridingHandler)
-        # No warning when the default implementation is used.
+        # No warning occurs when the code uses the default implementation.
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             self.render(app, x="a")
@@ -5513,7 +5514,7 @@ class TemplateLoaderCacheTest(TestCase):
         self.assertFalse(loader.templates)
 
     def test_legacy_attribute_is_ignored(self):
-        # Existing code may still clear (or even populate) this attribute.
+        # Current code can still clear (or add items to) this attribute.
         RequestHandler._template_loaders.clear()
         RequestHandler._template_loaders[self.tmpdir] = DictLoader({"t.html": "bad"})
         try:

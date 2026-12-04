@@ -190,11 +190,11 @@ class RequestHandler:
         "OPTIONS",
     )
 
-    # No longer used: template loaders are now cached per-`Application` (see
-    # `Application._template_loader_cache`). This attribute is retained only
-    # so that existing code (mainly tests) that calls
-    # ``RequestHandler._template_loaders.clear()`` keeps working. Anything
-    # stored in it is ignored.
+    # Not used: Tornado now caches template loaders per `Application` (refer
+    # to `Application._template_loader_cache`). We keep this attribute only
+    # so that current code (mostly tests) that calls
+    # ``RequestHandler._template_loaders.clear()`` continues to work. Tornado
+    # ignores anything stored in this attribute.
     _template_loaders: dict[str, template.BaseLoader] = {}
     _remove_control_chars_regex = re.compile(r"[\x00-\x08\x0e-\x1f]")
 
@@ -1208,11 +1208,11 @@ class RequestHandler:
         create = type(self).create_template_loader
         overridden = create is not RequestHandler.create_template_loader
         if not overridden and "template_loader" in settings:
-            # The application supplied a loader: use it directly rather than
-            # caching it under a path.
+            # The application gave a loader: use it directly. Do not cache it
+            # under a path.
             return cast(template.BaseLoader, settings["template_loader"])
 
-        # If no template_path is specified, use the path of the calling file
+        # If template_path is not specified, use the path of the calling file.
         template_path = self.get_template_path()
         if not template_path:
             frame = sys._getframe(0)
@@ -2495,10 +2495,10 @@ class Application(ReversibleRouter):
             self.transforms = transforms
         self.default_host = default_host
         self.settings = settings
-        # Template loaders created by RequestHandler._get_template_loader,
+        # Template loaders that RequestHandler._get_template_loader creates,
         # keyed by (template_path, create_template_loader implementation).
-        # Scoped to this Application so that settings and handler overrides
-        # never leak between applications in the same process.
+        # This cache is local to this Application, so settings and handler
+        # overrides do not leak between applications in the same process.
         self._template_loader_cache: dict[
             tuple[str, Callable[..., template.BaseLoader]], template.BaseLoader
         ] = {}
