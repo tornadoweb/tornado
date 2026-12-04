@@ -31,10 +31,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         name: Install Python
         with:
           python-version: ${{ env.python-version }}
@@ -75,10 +75,10 @@ jobs:
             name_suffix: "-s390x"
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         name: Install Python
         with:
           python-version: ${{ env.python-version }}
@@ -114,7 +114,7 @@ jobs:
       name: testpypi
       url: https://test.pypi.org/project/tornado/
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: artifacts-*
           path: dist
@@ -140,7 +140,7 @@ jobs:
       name: pypi
       url: https://pypi.org/project/tornado/
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: artifacts-*
           path: dist
