@@ -3386,7 +3386,11 @@ class StaticFileHandler(RequestHandler):
         absolute_path = self._resolve_symlink_target(
             absolute_path, allowed_symlink_directories, self.path
         )
-        if os.path.isdir(absolute_path) and self.default_filename is not None:
+        try:
+            is_dir = os.path.isdir(absolute_path)
+        except UnicodeEncodeError:
+            raise HTTPError(404)
+        if is_dir and self.default_filename is not None:
             # need to look at the request.path here for when path is empty
             # but there is some prefix to the path that was already
             # trimmed by the routing
@@ -3434,9 +3438,10 @@ class StaticFileHandler(RequestHandler):
         """
         try:
             stat_result = os.stat(absolute_path)
-        except OSError:
+        except (OSError, UnicodeEncodeError):
             # Matches the previous os.path.exists() check, which is also
-            # false when the path cannot be stat'ed at all.
+            # false when the path cannot be stat'ed at all (including
+            # paths that cannot be represented in the filesystem encoding).
             raise HTTPError(404)
         if not stat.S_ISREG(stat_result.st_mode):
             raise HTTPError(403, "%s is not a file", path_message)
@@ -3500,8 +3505,9 @@ class StaticFileHandler(RequestHandler):
         need a second code path here. ``path_message`` is used only to
         build the error message.
 
-        Raises `HTTPError` (403) if the resolved path escapes all of those
-        directories.
+        Raises `HTTPError` (404) if ``absolute_path`` cannot be encoded
+        in the filesystem encoding, or (403) if the resolved path escapes
+        all of those directories.
 
         Note that this is a check against the state of the filesystem at
         one moment: a path that is replaced by a symlink after this returns
@@ -3513,7 +3519,13 @@ class StaticFileHandler(RequestHandler):
         # strict=True is deliberately not used here: it is unavailable on
         # Python 3.9, and a path that does not exist resolves to itself,
         # which the caller then reports as a 404.
-        resolved_path = os.path.realpath(absolute_path)
+        try:
+            resolved_path = os.path.realpath(absolute_path)
+        except UnicodeEncodeError:
+            # A path that cannot be represented in the filesystem encoding
+            # cannot exist on disk; treat it as not found rather than
+            # letting it surface as a 500.
+            raise HTTPError(404)
         for allowed_symlink_directory in allowed_symlink_directories:
             # realpath() is applied to the allowed directory as well, because
             # it may itself be reached through a symlink (a static directory
