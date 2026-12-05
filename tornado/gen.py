@@ -364,7 +364,7 @@ class WaitIterator(typing.Generic[_T]):
     .. versionchanged:: 4.3
        Added ``async for`` support in Python 3.5.
 
-    .. versionchanged:: 6.6
+    .. versionchanged:: 6.7
        Arguments may be any awaitable, not only `.Future` objects. Inputs
        that are not already ``Futures`` are converted with `.convert_yielded`,
        so ``current_future`` is the converted `.Future`.
