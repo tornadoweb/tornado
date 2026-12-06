@@ -34,7 +34,7 @@ docutils==0.22.4
     # via
     #   sphinx
     #   sphinx-rtd-theme
-filelock==4.2.1
+filelock==4.3.0
     # via
     #   python-discovery
     #   tox
