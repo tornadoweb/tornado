@@ -4565,6 +4565,61 @@ class XSRFCookieKwargsTest(SimpleHandlerTestCase):
         self.assertTrue(abs((expires - header_expires).total_seconds()) < 10)
 
 
+class XSRFCookieExpiresTest(SimpleHandlerTestCase):
+    # The _xsrf cookie is a session cookie for anonymous users and lasts 30
+    # days for logged-in users (unless xsrf_cookie_kwargs sets expires_days).
+    class Handler(RequestHandler):
+        def get_current_user(self):
+            return self.get_argument("user", None)
+
+        def get(self):
+            self.write(self.xsrf_token)
+
+    def get_app_kwargs(self):
+        return dict(xsrf_cookie_kwargs=dict(httponly=True))
+
+    def xsrf_cookie(self, url):
+        response = self.fetch(url)
+        response.rethrow()
+        cookies = [
+            c for c in response.headers.get_list("Set-Cookie") if c.startswith("_xsrf=")
+        ]
+        self.assertEqual(len(cookies), 1)
+        return cookies[0].lower()
+
+    def test_anonymous_session_cookie(self):
+        cookie = self.xsrf_cookie("/")
+        self.assertIn("httponly", cookie)
+        self.assertNotIn("expires=", cookie)
+
+    def test_authenticated_persistent_cookie(self):
+        cookie = self.xsrf_cookie("/?user=alice")
+        self.assertIn("httponly", cookie)
+        self.assertIn("expires=", cookie)
+
+    def test_authenticated_does_not_modify_settings(self):
+        self.xsrf_cookie("/?user=alice")
+        self.assertEqual(self._app.settings["xsrf_cookie_kwargs"], dict(httponly=True))
+        # A later anonymous request still gets a session cookie.
+        self.assertNotIn("expires=", self.xsrf_cookie("/"))
+
+
+class XSRFCookieExpiresNoKwargsTest(XSRFCookieExpiresTest):
+    def get_app_kwargs(self):
+        return dict()
+
+    def test_anonymous_session_cookie(self):
+        self.assertNotIn("expires=", self.xsrf_cookie("/"))
+
+    def test_authenticated_persistent_cookie(self):
+        self.assertIn("expires=", self.xsrf_cookie("/?user=alice"))
+
+    def test_authenticated_does_not_modify_settings(self):
+        self.xsrf_cookie("/?user=alice")
+        self.assertNotIn("xsrf_cookie_kwargs", self._app.settings)
+        self.assertNotIn("expires=", self.xsrf_cookie("/"))
+
+
 class CrossOriginProtectionTest(SimpleHandlerTestCase):
     class Handler(RequestHandler):
         def get(self):
