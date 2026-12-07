@@ -449,9 +449,15 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
             if self.request.expect_100_continue:
                 self.request.headers["Expect"] = "100-continue"
             if self.request.body is not None:
-                # When body_producer is used the caller is responsible for
-                # setting Content-Length (or else chunked encoding will be used).
                 self.request.headers["Content-Length"] = str(len(self.request.body))
+            elif (
+                self.request.body_producer is None
+                and self.request.allow_nonstandard_methods
+                and self.request.method in ("POST", "PUT", "PATCH")
+            ):
+                # Send an explicit empty body for methods that normally have
+                # one, as RFC 9110 section 8.6 recommends.
+                self.request.headers["Content-Length"] = "0"
             if (
                 self.request.method == "POST"
                 and "Content-Type" not in self.request.headers
@@ -468,7 +474,17 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
             )
             self.connection = self._create_connection(stream)
             start_line = httputil.RequestStartLine(self.request.method, req_path, "")
-            self.connection.write_headers(start_line, self.request.headers)
+            # With body_producer the caller may set Content-Length; if it
+            # doesn't, the connection chooses the framing (chunked for
+            # HTTP/1.1).
+            self.connection.write_headers(
+                start_line,
+                self.request.headers,
+                has_body=(
+                    self.request.body is not None
+                    or self.request.body_producer is not None
+                ),
+            )
             if self.request.expect_100_continue:
                 await self.connection.read_response(self)
             else:

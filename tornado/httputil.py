@@ -819,6 +819,8 @@ class HTTPConnection:
         start_line: RequestStartLine | ResponseStartLine,
         headers: HTTPHeaders,
         chunk: bytes | None = None,
+        *,
+        has_body: bool | None = None,
     ) -> Future[None]:
         """Write an HTTP header block.
 
@@ -827,6 +829,12 @@ class HTTPConnection:
         :arg chunk: the first (optional) chunk of data.  This is an optimization
             so that small responses can be written in the same call as their
             headers.
+        :arg has_body: for requests, whether a body will be written. If true
+            and ``headers`` has no ``Content-Length``, the body is sent with
+            whatever framing the protocol uses for a body of unknown length.
+            If false, writing a body is an error. If omitted, a body is
+            expected for ``POST``, ``PUT``, and ``PATCH`` requests only.
+            Ignored for responses.
 
         The ``version`` field of ``start_line`` is ignored.
 
@@ -835,6 +843,10 @@ class HTTPConnection:
         .. versionchanged:: 6.0
 
            The ``callback`` argument was removed.
+
+        .. versionchanged:: 6.7
+
+           Added the ``has_body`` argument.
         """
         raise NotImplementedError()
 

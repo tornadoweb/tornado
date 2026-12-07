@@ -136,7 +136,7 @@ tornado.http1connection.HTTP1Connection.set_close_callback: method(self, callbac
 tornado.http1connection.HTTP1Connection.set_max_body_size: method(self, max_body_size)
 tornado.http1connection.HTTP1Connection.stream: attribute
 tornado.http1connection.HTTP1Connection.write: method(self, chunk)
-tornado.http1connection.HTTP1Connection.write_headers: method(self, start_line, headers, chunk=None)
+tornado.http1connection.HTTP1Connection.write_headers: method(self, start_line, headers, chunk=None, *, has_body=None)
 tornado.http1connection.HTTP1ConnectionParameters: class()
 tornado.http1connection.HTTP1ConnectionParameters.__init__: method(self, no_keep_alive=False, chunk_size=None, max_header_size=None, header_timeout=None, max_body_size=None, body_timeout=None, decompress=False, idle_connection_timeout=None)
 tornado.http1connection.HTTP1ConnectionParameters.body_timeout: attribute
@@ -257,7 +257,7 @@ tornado.httpserver.HTTPServer.xheaders: attribute
 tornado.httputil.HTTPConnection: class()
 tornado.httputil.HTTPConnection.finish: method(self)
 tornado.httputil.HTTPConnection.write: method(self, chunk)
-tornado.httputil.HTTPConnection.write_headers: method(self, start_line, headers, chunk=None)
+tornado.httputil.HTTPConnection.write_headers: method(self, start_line, headers, chunk=None, *, has_body=None)
 tornado.httputil.HTTPFile: class(tornado.util.ObjectDict)
 tornado.httputil.HTTPFile.body: attribute
 tornado.httputil.HTTPFile.content_type: attribute
