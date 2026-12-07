@@ -2479,7 +2479,7 @@ class Application(ReversibleRouter):
             static_handler_class = settings.get(
                 "static_handler_class", StaticFileHandler
             )
-            static_handler_args = settings.get("static_handler_args", {})
+            static_handler_args = dict(settings.get("static_handler_args", {}))
             static_handler_args["path"] = path
             for pattern in [
                 re.escape(static_url_prefix) + r"(.*)",

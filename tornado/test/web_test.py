@@ -2703,6 +2703,28 @@ class StaticDefaultFilenameTest(WebTestCase):
         self.assertTrue(response.headers["Location"].endswith("/static/dir/"))
 
 
+class StaticHandlerArgsSharedTest(AsyncHTTPTestCase):
+    # Two applications given the same static_handler_args dict must each
+    # serve from their own static_path.
+    def get_app(self):
+        self.static_handler_args = dict(default_filename="index.html")
+        app = Application(
+            static_path=relpath("static"),
+            static_handler_args=self.static_handler_args,
+        )
+        Application(
+            static_path=relpath("templates"),
+            static_handler_args=self.static_handler_args,
+        )
+        return app
+
+    def test_shared_static_handler_args(self):
+        response = self.fetch("/static/dir/", follow_redirects=False)
+        self.assertEqual(response.code, 200)
+        self.assertEqual(b"this is the index\n", response.body)
+        self.assertEqual(self.static_handler_args, dict(default_filename="index.html"))
+
+
 class StaticDefaultFilenameRootTest(WebTestCase):
     def get_app_kwargs(self):
         return dict(
