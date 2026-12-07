@@ -98,13 +98,37 @@ class OAuthMixin:
 
     * ``_OAUTH_AUTHORIZE_URL``: The service's OAuth authorization url.
     * ``_OAUTH_ACCESS_TOKEN_URL``: The service's OAuth access token url.
-    * ``_OAUTH_VERSION``: May be either "1.0" or "1.0a".
+    * ``_OAUTH_VERSION``: May be either "1.0" or "1.0a" (the default).
+      "1.0" is deprecated (see below).
     * ``_OAUTH_NO_CALLBACKS``: Set this to True if the service requires
       advance registration of callbacks.
 
     Subclasses must also override the `_oauth_get_user_future` and
     `_oauth_consumer_token` methods.
+
+    .. deprecated:: 6.7
+
+       Support for OAuth 1.0 (``_OAUTH_VERSION = "1.0"``) is deprecated and
+       will be removed in Tornado 6.8. Using it emits a `DeprecationWarning`.
+       Use OAuth 1.0a (the default) instead. Any value of ``_OAUTH_VERSION``
+       other than "1.0a" selects OAuth 1.0 and is deprecated the same way.
     """
+
+    def _oauth_is_1_0a(self) -> bool:
+        # Returns True for OAuth 1.0a, and warns and returns False for the
+        # deprecated OAuth 1.0. Called from the methods that sign requests,
+        # which every OAuth 1.0 operation goes through exactly once, so
+        # stacklevel=3 points at the caller of that method.
+        version = getattr(self, "_OAUTH_VERSION", "1.0a")
+        if version == "1.0a":
+            return True
+        warnings.warn(
+            f"OAuth 1.0 (_OAUTH_VERSION={version!r}) is deprecated and will be "
+            'removed in Tornado 6.8. Use OAuth 1.0a (_OAUTH_VERSION="1.0a").',
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        return False
 
     async def authorize_redirect(
         self,
@@ -223,7 +247,7 @@ class OAuthMixin:
             oauth_nonce=escape.to_basestring(binascii.b2a_hex(uuid.uuid4().bytes)),
             oauth_version="1.0",
         )
-        if getattr(self, "_OAUTH_VERSION", "1.0a") == "1.0a":
+        if self._oauth_is_1_0a():
             if callback_uri == "oob":
                 args["oauth_callback"] = "oob"
             elif callback_uri:
@@ -278,7 +302,7 @@ class OAuthMixin:
         if "verifier" in request_token:
             args["oauth_verifier"] = request_token["verifier"]
 
-        if getattr(self, "_OAUTH_VERSION", "1.0a") == "1.0a":
+        if self._oauth_is_1_0a():
             signature = _oauth10a_signature(
                 consumer_token, "GET", url, args, request_token
             )
@@ -345,7 +369,7 @@ class OAuthMixin:
         args = {}
         args.update(base_args)
         args.update(parameters)
-        if getattr(self, "_OAUTH_VERSION", "1.0a") == "1.0a":
+        if self._oauth_is_1_0a():
             signature = _oauth10a_signature(
                 consumer_token, method, url, args, access_token
             )
