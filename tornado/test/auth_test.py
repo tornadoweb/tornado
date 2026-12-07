@@ -3,6 +3,7 @@
 # and ensure that it doesn't blow up (e.g. with unicode/bytes issues in
 # python 3)
 
+import contextlib
 import urllib.parse
 import warnings
 from typing import Any
@@ -25,8 +26,27 @@ from tornado.test.util import AsyncHTTPTestCase
 from tornado.web import Application, HTTPError, RequestHandler
 
 
+@contextlib.contextmanager
+def record_deprecations(test):
+    """Records DeprecationWarnings raised in a handler into test.deprecations.
+
+    This must run inside the handler: on free-threaded builds, warning filters
+    are context-local, so a ``catch_warnings`` or ``assertWarns`` in the test
+    method does not apply to the server's request-handling task.
+    """
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always", DeprecationWarning)
+        try:
+            yield
+        finally:
+            test.deprecations.extend(
+                str(x.message) for x in w if issubclass(x.category, DeprecationWarning)
+            )
+
+
 class OAuth1ClientLoginHandler(RequestHandler, OAuthMixin):
     def initialize(self, test, version):
+        self.test = test
         self._OAUTH_VERSION = version
         self._OAUTH_REQUEST_TOKEN_URL = test.get_url("/oauth1/server/request_token")
         self._OAUTH_AUTHORIZE_URL = test.get_url("/oauth1/server/authorize")
@@ -37,15 +57,16 @@ class OAuth1ClientLoginHandler(RequestHandler, OAuthMixin):
 
     @gen.coroutine
     def get(self):
-        if self.get_argument("oauth_token", None):
-            user = yield self.get_authenticated_user(
-                http_client=self.settings["http_client"]
-            )
-            if user is None:
-                raise Exception("user is None")
-            self.finish(user)
-            return
-        yield self.authorize_redirect(http_client=self.settings["http_client"])
+        with record_deprecations(self.test):
+            if self.get_argument("oauth_token", None):
+                user = yield self.get_authenticated_user(
+                    http_client=self.settings["http_client"]
+                )
+                if user is None:
+                    raise Exception("user is None")
+                self.finish(user)
+                return
+            yield self.authorize_redirect(http_client=self.settings["http_client"])
 
     async def _oauth_get_user_future(self, access_token):
         if self.get_argument("fail_in_get_user", None):
@@ -105,18 +126,20 @@ class OAuth1ServerRecordingRequestTokenHandler(RequestHandler):
 
 
 class OAuth1ClientRequestParametersHandler(RequestHandler, OAuthMixin):
-    def initialize(self, version):
+    def initialize(self, test, version):
+        self.test = test
         self._OAUTH_VERSION = version
 
     def _oauth_consumer_token(self):
         return dict(key="asdf", secret="qwer")
 
     def get(self):
-        params = self._oauth_request_parameters(
-            "http://www.example.com/api/asdf",
-            dict(key="uiop", secret="5678"),
-            parameters=dict(foo="bar"),
-        )
+        with record_deprecations(self.test):
+            params = self._oauth_request_parameters(
+                "http://www.example.com/api/asdf",
+                dict(key="uiop", secret="5678"),
+                parameters=dict(foo="bar"),
+            )
         self.write(params)
 
 
@@ -295,6 +318,17 @@ class TwitterServerVerifyCredentialsHandler(RequestHandler):
 
 
 class AuthTest(AsyncHTTPTestCase):
+    def setUp(self):
+        self.deprecations: list[str] = []
+        super().setUp()
+
+    def assert_oauth10_deprecation(self, version="'1.0'"):
+        self.assertEqual(len(self.deprecations), 1, self.deprecations)
+        self.assertRegex(
+            self.deprecations[0],
+            f"OAuth 1.0 \\(_OAUTH_VERSION={version}\\) is deprecated .*Tornado 6.8",
+        )
+
     def get_app(self):
         return Application(
             [
@@ -307,12 +341,12 @@ class AuthTest(AsyncHTTPTestCase):
                 (
                     "/oauth10/client/request_params",
                     OAuth1ClientRequestParametersHandler,
-                    dict(version="1.0"),
+                    dict(test=self, version="1.0"),
                 ),
                 (
                     "/oauth10_typo/client/request_params",
                     OAuth1ClientRequestParametersHandler,
-                    dict(version="1.0A"),
+                    dict(test=self, version="1.0A"),
                 ),
                 (
                     "/oauth10a/client/login",
@@ -327,7 +361,7 @@ class AuthTest(AsyncHTTPTestCase):
                 (
                     "/oauth10a/client/request_params",
                     OAuth1ClientRequestParametersHandler,
-                    dict(version="1.0a"),
+                    dict(test=self, version="1.0a"),
                 ),
                 ("/oauth2/client/login", OAuth2ClientLoginHandler, dict(test=self)),
                 ("/facebook/client/login", FacebookClientLoginHandler, dict(test=self)),
@@ -382,8 +416,8 @@ class AuthTest(AsyncHTTPTestCase):
         )
 
     def test_oauth10_redirect(self):
-        with self.assertWarnsRegex(DeprecationWarning, "OAuth 1.0 .*Tornado 6.8"):
-            response = self.fetch("/oauth10/client/login", follow_redirects=False)
+        response = self.fetch("/oauth10/client/login", follow_redirects=False)
+        self.assert_oauth10_deprecation()
         self.assertEqual(response.code, 302)
         self.assertTrue(
             response.headers["Location"].endswith(
@@ -398,20 +432,20 @@ class AuthTest(AsyncHTTPTestCase):
         )
 
     def test_oauth10_get_user(self):
-        with self.assertWarnsRegex(DeprecationWarning, "OAuth 1.0 .*Tornado 6.8"):
-            response = self.fetch(
-                "/oauth10/client/login?oauth_token=zxcv",
-                headers={"Cookie": "_oauth_request_token=enhjdg==|MTIzNA=="},
-            )
+        response = self.fetch(
+            "/oauth10/client/login?oauth_token=zxcv",
+            headers={"Cookie": "_oauth_request_token=enhjdg==|MTIzNA=="},
+        )
         response.rethrow()
+        self.assert_oauth10_deprecation()
         parsed = json_decode(response.body)
         self.assertEqual(parsed["email"], "foo@example.com")
         self.assertEqual(parsed["access_token"], dict(key="uiop", secret="5678"))
 
     def test_oauth10_request_parameters(self):
-        with self.assertWarnsRegex(DeprecationWarning, "OAuth 1.0 .*Tornado 6.8"):
-            response = self.fetch("/oauth10/client/request_params")
+        response = self.fetch("/oauth10/client/request_params")
         response.rethrow()
+        self.assert_oauth10_deprecation()
         parsed = json_decode(response.body)
         self.assertEqual(parsed["oauth_consumer_key"], "asdf")
         self.assertEqual(parsed["oauth_token"], "uiop")
@@ -420,9 +454,10 @@ class AuthTest(AsyncHTTPTestCase):
 
     def test_oauth10a_no_deprecation_warning(self):
         # OAuth 1.0a, whether set explicitly or by default (TwitterMixin
-        # doesn't set _OAUTH_VERSION), must not warn. The suite already turns
-        # tornado's DeprecationWarnings into errors, but record them here so
-        # this doesn't depend on the warning filters.
+        # doesn't set _OAUTH_VERSION), must not warn. The OAuth1Client*
+        # handlers record warnings; the Twitter handlers rely on the suite's
+        # filters, which turn tornado's DeprecationWarnings into errors (and
+        # so into a 500 response).
         cookie = {"Cookie": "_oauth_request_token=enhjdg==|MTIzNA=="}
         cases: list[tuple[str, dict[str, Any]]] = [
             ("/oauth10a/client/login", dict(follow_redirects=False)),
@@ -431,22 +466,17 @@ class AuthTest(AsyncHTTPTestCase):
             ("/twitter/client/login", dict(follow_redirects=False)),
             ("/twitter/client/show_user?name=somebody", {}),
         ]
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            for url, kwargs in cases:
-                response = self.fetch(url, **kwargs)
-                self.assertLess(response.code, 400, url)
-        self.assertEqual(
-            [str(x.message) for x in w if issubclass(x.category, DeprecationWarning)],
-            [],
-        )
+        for url, kwargs in cases:
+            response = self.fetch(url, **kwargs)
+            self.assertLess(response.code, 400, url)
+        self.assertEqual(self.deprecations, [])
 
     def test_oauth10_unknown_version_warns(self):
         # Any value other than "1.0a" takes the OAuth 1.0 code path, so it
         # must be covered by the deprecation too.
-        with self.assertWarnsRegex(DeprecationWarning, "'1.0A'"):
-            response = self.fetch("/oauth10_typo/client/request_params")
+        response = self.fetch("/oauth10_typo/client/request_params")
         response.rethrow()
+        self.assert_oauth10_deprecation(version="'1.0A'")
 
     def test_oauth10a_redirect(self):
         response = self.fetch("/oauth10a/client/login", follow_redirects=False)
