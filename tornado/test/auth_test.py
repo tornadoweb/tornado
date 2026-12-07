@@ -4,6 +4,8 @@
 # python 3)
 
 import urllib.parse
+import warnings
+from typing import Any
 from unittest import mock
 
 from tornado import gen
@@ -308,6 +310,11 @@ class AuthTest(AsyncHTTPTestCase):
                     dict(version="1.0"),
                 ),
                 (
+                    "/oauth10_typo/client/request_params",
+                    OAuth1ClientRequestParametersHandler,
+                    dict(version="1.0A"),
+                ),
+                (
                     "/oauth10a/client/login",
                     OAuth1ClientLoginHandler,
                     dict(test=self, version="1.0a"),
@@ -375,7 +382,8 @@ class AuthTest(AsyncHTTPTestCase):
         )
 
     def test_oauth10_redirect(self):
-        response = self.fetch("/oauth10/client/login", follow_redirects=False)
+        with self.assertWarnsRegex(DeprecationWarning, "OAuth 1.0 .*Tornado 6.8"):
+            response = self.fetch("/oauth10/client/login", follow_redirects=False)
         self.assertEqual(response.code, 302)
         self.assertTrue(
             response.headers["Location"].endswith(
@@ -390,23 +398,55 @@ class AuthTest(AsyncHTTPTestCase):
         )
 
     def test_oauth10_get_user(self):
-        response = self.fetch(
-            "/oauth10/client/login?oauth_token=zxcv",
-            headers={"Cookie": "_oauth_request_token=enhjdg==|MTIzNA=="},
-        )
+        with self.assertWarnsRegex(DeprecationWarning, "OAuth 1.0 .*Tornado 6.8"):
+            response = self.fetch(
+                "/oauth10/client/login?oauth_token=zxcv",
+                headers={"Cookie": "_oauth_request_token=enhjdg==|MTIzNA=="},
+            )
         response.rethrow()
         parsed = json_decode(response.body)
         self.assertEqual(parsed["email"], "foo@example.com")
         self.assertEqual(parsed["access_token"], dict(key="uiop", secret="5678"))
 
     def test_oauth10_request_parameters(self):
-        response = self.fetch("/oauth10/client/request_params")
+        with self.assertWarnsRegex(DeprecationWarning, "OAuth 1.0 .*Tornado 6.8"):
+            response = self.fetch("/oauth10/client/request_params")
         response.rethrow()
         parsed = json_decode(response.body)
         self.assertEqual(parsed["oauth_consumer_key"], "asdf")
         self.assertEqual(parsed["oauth_token"], "uiop")
         self.assertIn("oauth_nonce", parsed)
         self.assertIn("oauth_signature", parsed)
+
+    def test_oauth10a_no_deprecation_warning(self):
+        # OAuth 1.0a, whether set explicitly or by default (TwitterMixin
+        # doesn't set _OAUTH_VERSION), must not warn. The suite already turns
+        # tornado's DeprecationWarnings into errors, but record them here so
+        # this doesn't depend on the warning filters.
+        cookie = {"Cookie": "_oauth_request_token=enhjdg==|MTIzNA=="}
+        cases: list[tuple[str, dict[str, Any]]] = [
+            ("/oauth10a/client/login", dict(follow_redirects=False)),
+            ("/oauth10a/client/login?oauth_token=zxcv", dict(headers=cookie)),
+            ("/oauth10a/client/request_params", {}),
+            ("/twitter/client/login", dict(follow_redirects=False)),
+            ("/twitter/client/show_user?name=somebody", {}),
+        ]
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            for url, kwargs in cases:
+                response = self.fetch(url, **kwargs)
+                self.assertLess(response.code, 400, url)
+        self.assertEqual(
+            [str(x.message) for x in w if issubclass(x.category, DeprecationWarning)],
+            [],
+        )
+
+    def test_oauth10_unknown_version_warns(self):
+        # Any value other than "1.0a" takes the OAuth 1.0 code path, so it
+        # must be covered by the deprecation too.
+        with self.assertWarnsRegex(DeprecationWarning, "'1.0A'"):
+            response = self.fetch("/oauth10_typo/client/request_params")
+        response.rethrow()
 
     def test_oauth10a_redirect(self):
         response = self.fetch("/oauth10a/client/login", follow_redirects=False)
