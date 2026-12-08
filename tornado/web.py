@@ -1614,7 +1614,9 @@ class RequestHandler:
         if not hasattr(self, "_xsrf_token"):
             version, token, timestamp = self._get_raw_xsrf_token()
             output_version = self.settings.get("xsrf_cookie_version", 2)
-            cookie_kwargs = self.settings.get("xsrf_cookie_kwargs", {})
+            # Copy so the per-request expires_days below does not leak into
+            # the shared Application.settings.
+            cookie_kwargs = dict(self.settings.get("xsrf_cookie_kwargs", {}))
             if output_version == 1:
                 self._xsrf_token = binascii.b2a_hex(token)
             elif output_version == 2:
@@ -2477,7 +2479,7 @@ class Application(ReversibleRouter):
             static_handler_class = settings.get(
                 "static_handler_class", StaticFileHandler
             )
-            static_handler_args = settings.get("static_handler_args", {})
+            static_handler_args = dict(settings.get("static_handler_args", {}))
             static_handler_args["path"] = path
             for pattern in [
                 re.escape(static_url_prefix) + r"(.*)",

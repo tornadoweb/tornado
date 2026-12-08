@@ -403,6 +403,14 @@ Type annotation changes
 - When ``cookie_secret`` is a dict of keys, version 1 signed values are now verified with
   key version 1. This allows applications to migrate from version 1 signed values; see
   "Deprecation notices" above.
+- When the ``xsrf_cookie_kwargs`` setting is used without ``expires_days``, the ``_xsrf``
+  cookie for anonymous users is a session cookie again after a logged-in user has been
+  served one. Previously the first logged-in user's 30-day expiration was saved into the
+  shared settings and applied to every later ``_xsrf`` cookie (since Tornado 6.0).
+- `.Application` no longer adds ``path`` to the ``static_handler_args`` dict passed in its
+  settings. Previously, two applications given the same dict (such as one shared settings
+  dict with different ``static_path`` values) both served static files from the
+  ``static_path`` of the one created last.
 - `tornado.web.HTTPError` can now be pickled and unpickled without losing its status code and log
   message.
 - `.StaticFileHandler` changes:
