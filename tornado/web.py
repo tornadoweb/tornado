@@ -3033,6 +3033,17 @@ class StaticFileHandler(RequestHandler):
     revealed in the URL. Symlinks in the static directory should therefore
     only be created by people trusted with the files they point to.
 
+    `StaticFileHandler` serves every file under ``path`` to anyone, through
+    any URL that matches its rule and resolves to that file, including URLs
+    with ``.`` or ``..`` segments or percent-encoded characters. A narrower
+    rule placed earlier in the routing table therefore does not protect
+    files under ``path``: for example, with ``/admin/(.*)`` routed to a
+    handler that checks permissions and ``/(.*)`` to a `StaticFileHandler`
+    for a directory containing ``admin/``, ``/./admin/...`` and
+    ``/%61dmin/...`` reach the `StaticFileHandler`. Keep files that need
+    access control outside ``path``, or check permissions in a subclass
+    (for example by overriding `~RequestHandler.prepare`).
+
     To maximize the effectiveness of browser caching, this class supports
     versioned urls (by default using the argument ``?v=``).  If a version
     is given, we instruct the browser to cache this file indefinitely.
