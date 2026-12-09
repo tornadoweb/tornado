@@ -53,6 +53,7 @@ from tornado.test.util import (
     AsyncTestCase,
     assert_linear_scaling,
     assert_memory_budget,
+    ignore_deprecation,
     skipNotCPython,
 )
 from tornado.web import (
@@ -737,16 +738,16 @@ class SecurityCorpusTest(AsyncTestCase):
             (r"/+add.*", AddSlashHandler),
             (r"/+rem.*", RemoveSlashHandler),
         ]
+        # xsrf_cookies is deprecated but still tested.
+        with ignore_deprecation():
+            xsrf_app = Application(
+                [("/xsrf", XSRFHandler), ("/signed", SignedCookieHandler)],
+                xsrf_cookies=True,
+                cookie_secret=COOKIE_SECRET,
+            )
         apps = {
             "default": (Application(handlers), {}),
-            "xsrf": (
-                Application(
-                    [("/xsrf", XSRFHandler), ("/signed", SignedCookieHandler)],
-                    xsrf_cookies=True,
-                    cookie_secret=COOKIE_SECRET,
-                ),
-                {},
-            ),
+            "xsrf": (xsrf_app, {}),
             "large_headers": (Application(handlers), {"max_header_size": 1 << 20}),
             "oauth": (Application([("/oauth1", OAuth1Handler)]), {}),
             "static_url": (

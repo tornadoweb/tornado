@@ -2436,6 +2436,11 @@ class Application(ReversibleRouter):
     .. versionchanged:: 4.5
        Integration with the new `tornado.routing` module.
 
+    .. deprecated:: 6.7
+       The ``xsrf_cookies`` setting is deprecated and emits a `DeprecationWarning`.
+       ``cross_origin_protection``, which is on by default, protects against XSRF
+       without changes to forms or JavaScript. See :ref:`xsrf-cookies`.
+
     """
 
     def __init__(
@@ -2453,6 +2458,13 @@ class Application(ReversibleRouter):
             self.transforms = transforms
         self.default_host = default_host
         self.settings = settings
+        if settings.get("xsrf_cookies"):
+            warnings.warn(
+                "The xsrf_cookies setting is deprecated. cross_origin_protection, "
+                "which is on by default, protects against XSRF without it.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         if isinstance(settings.get("trusted_origins"), (str, bytes)):
             # A string would be searched as a substring, so that
             # "https://example.com" would also trust "https://example.co".

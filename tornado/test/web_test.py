@@ -86,7 +86,16 @@ class WebTestCase(AsyncHTTPTestCase):
     """
 
     def get_app(self):
-        self.app = Application(self.get_handlers(), **self.get_app_kwargs())
+        # get_handlers must run first; some tests set attributes there.
+        handlers = self.get_handlers()
+        kwargs = self.get_app_kwargs()
+        # xsrf_cookies is deprecated but still tested.
+        with (
+            ignore_deprecation()
+            if kwargs.get("xsrf_cookies")
+            else contextlib.nullcontext()
+        ):
+            self.app = Application(handlers, **kwargs)
         return self.app
 
     def get_handlers(self):
@@ -5215,6 +5224,17 @@ class ApplicationTest(AsyncTestCase):
         app = Application([])
         server = app.listen(0, address="127.0.0.1")
         server.stop()
+
+    def test_xsrf_cookies_deprecated(self):
+        with self.assertWarnsRegex(DeprecationWarning, "xsrf_cookies") as cm:
+            Application([], xsrf_cookies=True)
+        # The warning points at the caller.
+        self.assertEqual(cm.filename, __file__)
+        # No warning when the setting is off.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            Application([], xsrf_cookies=False)
+            Application([])
 
 
 class URLSpecReverseTest(TestCase):
