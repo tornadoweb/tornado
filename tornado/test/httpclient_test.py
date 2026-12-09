@@ -1032,6 +1032,8 @@ Transfer-Encoding: chunked
             dict(auth_password="secret"),
             dict(auth_username="me", auth_password="secret"),
             dict(headers={"Authorization": "secret"}),
+            dict(body=b"data"),
+            dict(body_producer=lambda write: write(b"data")),
         ]:
             with self.subTest(defaults=defaults):
                 with self.assertRaises(ValueError):
