@@ -161,9 +161,14 @@ class NegotiatedTLSHandler(RequestHandler):
     def get(self):
         sock = typing.cast(typing.Any, self.request.connection).stream.socket
         result = dict(version=sock.version(), cipher=sock.cipher()[0])
-        # New in Python 3.15.
+        # These methods are new in Python 3.15, and some of them also need
+        # a newer OpenSSL (they raise NotImplementedError otherwise). Tests
+        # that need one skip when it is None.
         for name in ["group", "server_sigalg", "client_sigalg"]:
-            result[name] = getattr(sock, name)() if hasattr(sock, name) else None
+            try:
+                result[name] = getattr(sock, name)()
+            except (AttributeError, NotImplementedError):
+                result[name] = None
         self.write(result)
 
 
@@ -172,14 +177,34 @@ _HYBRID_GROUP = "X25519MLKEM768"
 
 def _supports_hybrid_key_exchange() -> bool:
     # SSLContext.get_groups and SSLSocket.group are new in Python 3.15;
-    # ML-KEM needs OpenSSL 3.5.
-    return hasattr(ssl.SSLSocket, "group") and _HYBRID_GROUP in typing.cast(
-        typing.Any, ssl.create_default_context()
-    ).get_groups(include_aliases=True)
+    # get_groups (like ML-KEM itself) needs OpenSSL 3.5, and raises
+    # NotImplementedError with older versions.
+    try:
+        groups = typing.cast(typing.Any, ssl.create_default_context()).get_groups(
+            include_aliases=True
+        )
+    except (AttributeError, NotImplementedError):
+        return False
+    return _HYBRID_GROUP in groups
+
+
+def _ssl_setters_supported() -> bool:
+    # The SSLContext methods behind the string keys of dict ssl_options
+    # are new in Python 3.15. Try each one with a valid value, in case one
+    # needs more than the OpenSSL this Python was built with.
+    ctx: typing.Any = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    try:
+        ctx.set_groups("secp384r1")
+        ctx.set_ciphersuites("TLS_AES_128_GCM_SHA256")
+        ctx.set_server_sigalgs("rsa_pss_rsae_sha256")
+        ctx.set_client_sigalgs("rsa_pss_rsae_sha256")
+    except (AttributeError, NotImplementedError):
+        return False
+    return True
 
 
 skipIfNoGroupsAPI = unittest.skipIf(
-    not hasattr(ssl.SSLContext, "set_groups"),
+    not _ssl_setters_supported(),
     "SSLContext.set_groups (and the sigalgs and ciphersuites methods) "
     "require Python 3.15",
 )
@@ -215,6 +240,10 @@ class TLSConfigurationTest(AsyncTestCase):
             client.close()
             server.stop()
 
+    def require(self, result: dict[str, typing.Any], field: str) -> None:
+        if result[field] is None:
+            self.skipTest("SSLSocket.%s() is not supported here" % field)
+
     def default_server_context(self) -> ssl.SSLContext:
         ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         opts = AsyncHTTPSTestCase.default_ssl_options()
@@ -234,6 +263,7 @@ class TLSConfigurationTest(AsyncTestCase):
         for desc, server_opts, client_kwargs in cases:
             with self.subTest(desc):
                 result = await self.negotiate(server_opts, **client_kwargs)
+                self.require(result, "group")
                 self.assertEqual(result["group"], _HYBRID_GROUP)
 
     @skipIfNoGroupsAPI
@@ -241,6 +271,7 @@ class TLSConfigurationTest(AsyncTestCase):
     async def test_groups_server(self):
         opts = dict(AsyncHTTPSTestCase.default_ssl_options(), groups="secp384r1")
         result = await self.negotiate(opts)
+        self.require(result, "group")
         self.assertEqual(result["group"], "secp384r1")
 
     @skipIfNoGroupsAPI
@@ -250,6 +281,7 @@ class TLSConfigurationTest(AsyncTestCase):
             AsyncHTTPSTestCase.default_ssl_options(),
             ssl_options=dict(cert_reqs=ssl.CERT_NONE, groups="secp384r1"),
         )
+        self.require(result, "group")
         self.assertEqual(result["group"], "secp384r1")
 
     @skipIfNoGroupsAPI
@@ -275,6 +307,7 @@ class TLSConfigurationTest(AsyncTestCase):
             server_sigalgs="rsa_pss_rsae_sha512",
         )
         result = await self.negotiate(opts)
+        self.require(result, "server_sigalg")
         self.assertEqual(result["server_sigalg"], "rsa_pss_rsae_sha512")
         # On the client, it limits what the client accepts from the server.
         result = await self.negotiate(
@@ -312,6 +345,7 @@ class TLSConfigurationTest(AsyncTestCase):
         result = await self.negotiate(
             server_opts, ssl_options=dict(opts, cert_reqs=ssl.CERT_NONE)
         )
+        self.require(result, "client_sigalg")
         self.assertEqual(result["client_sigalg"], "rsa_pss_rsae_sha384")
 
     @skipIfNoGroupsAPI

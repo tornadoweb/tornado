@@ -649,7 +649,13 @@ def _apply_ssl_string_settings(
                 raise ValueError(
                     "The %s key in ssl_options requires Python 3.15 or newer" % key
                 )
-            getattr(context, method)(ssl_options[key])
+            try:
+                getattr(context, method)(ssl_options[key])
+            except NotImplementedError as e:
+                # The method exists, but this Python's OpenSSL lacks it.
+                raise ValueError(
+                    "The %s key in ssl_options is not supported here: %s" % (key, e)
+                ) from e
 
 
 def ssl_options_to_context(
