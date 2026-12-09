@@ -171,10 +171,12 @@ class AsyncHTTPClient(Configurable):
         client = AsyncHTTPClient(force_instance=True,
             defaults=dict(user_agent="MyUserAgent"))
 
-    ``auth_username``, ``auth_password``, and ``headers`` may not be set
-    in ``defaults``. Credentials set for the whole client would be sent
-    to every server it talks to, including any server a redirect leads
-    to; pass them with each request instead.
+    ``auth_username``, ``auth_password``, ``headers``, ``body``, and
+    ``body_producer`` may not be set in ``defaults``. Credentials set for
+    the whole client would be sent to every server it talks to, including
+    any server a redirect leads to, and a body set for the whole client
+    would be sent again when a redirect changes the method to ``GET``;
+    pass them with each request instead.
 
     .. versionchanged:: 5.0
        The ``io_loop`` argument (deprecated since version 4.1) has been removed.
@@ -184,7 +186,9 @@ class AsyncHTTPClient(Configurable):
        raise `ValueError`. Default headers were never applied (a request
        always has its own headers object), and default credentials were
        sent to every server, including the target of a cross-origin
-       redirect.
+       redirect. ``body`` and ``body_producer`` in ``defaults`` also raise
+       `ValueError`; they were sent again after a redirect that changes
+       the method to ``GET``.
 
     """
 
@@ -231,7 +235,13 @@ class AsyncHTTPClient(Configurable):
         self.defaults = dict(HTTPRequest._DEFAULTS)
         if defaults is not None:
             disallowed = sorted(
-                {"auth_username", "auth_password", "headers"}.intersection(defaults)
+                {
+                    "auth_username",
+                    "auth_password",
+                    "headers",
+                    "body",
+                    "body_producer",
+                }.intersection(defaults)
             )
             if disallowed:
                 raise ValueError(
