@@ -1,11 +1,16 @@
+import datetime
+import logging
+import os
 import platform
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import textwrap
 
 from tornado import gen
-from tornado.iostream import IOStream
+from tornado.iostream import IOStream, StreamClosedError
 from tornado.log import app_log
 from tornado.tcpserver import TCPServer
 from tornado.test.util import AsyncTestCase, TestCase, skipIfNonUnix
@@ -59,6 +64,52 @@ class TCPServerTest(AsyncTestCase):
         self.assertEqual(result, b"data")
         server.stop()
         client.close()
+
+    @gen_test
+    async def test_ssl_wrap_error_closes_connection(self):
+        # If wrapping an accepted connection in TLS fails, the connection is
+        # closed instead of being left open with no stream (so the client
+        # used to hang until its own timeout). Dict-form ssl_options are
+        # loaded for every connection, so a certificate rotation caught
+        # half-done can cause this.
+        test_dir = os.path.dirname(__file__)
+        certfile = os.path.join(test_dir, "test.crt")
+        tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmpdir)
+        removed_keyfile = os.path.join(tmpdir, "removed.key")
+        shutil.copy(os.path.join(test_dir, "test.key"), removed_keyfile)
+        for desc, keyfile in [
+            # A certificate is not a key: ssl.SSLError (not SSL_ERROR_EOF).
+            ("not a key", certfile),
+            # A file removed after the server was created: an OSError.
+            ("removed", removed_keyfile),
+        ]:
+            with self.subTest(keyfile=desc):
+                sock, port = bind_unused_port()
+                server = TCPServer(ssl_options=dict(certfile=certfile, keyfile=keyfile))
+                if keyfile == removed_keyfile:
+                    os.remove(removed_keyfile)
+                server.add_socket(sock)
+                client = IOStream(socket.socket())
+                try:
+                    # The error is still logged.
+                    with ExpectLog(
+                        logging.getLogger("asyncio"),
+                        "Exception in callback",
+                        level=logging.ERROR,
+                    ):
+                        await client.connect(("127.0.0.1", port))
+                        try:
+                            await gen.with_timeout(
+                                datetime.timedelta(seconds=5),
+                                client.read_until_close(),
+                            )
+                        except StreamClosedError:
+                            # A reset instead of a clean close is fine too.
+                            pass
+                finally:
+                    server.stop()
+                    client.close()
 
     def test_stop_twice(self):
         sock, port = bind_unused_port()

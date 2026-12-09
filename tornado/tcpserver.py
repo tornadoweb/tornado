@@ -346,6 +346,10 @@ class TCPServer:
                 if err.args[0] == ssl.SSL_ERROR_EOF:
                     return connection.close()
                 else:
+                    # Other errors (such as a certificate and key that
+                    # don't match, with dict-form ssl_options) are
+                    # logged, but the connection must still be closed.
+                    connection.close()
                     raise
             except OSError as err:
                 # If the connection is closed immediately after it is created
@@ -361,6 +365,7 @@ class TCPServer:
                 if errno_from_exception(err) in (errno.ECONNABORTED, errno.EINVAL):
                     return connection.close()
                 else:
+                    connection.close()
                     raise
         try:
             if self.ssl_options is not None:

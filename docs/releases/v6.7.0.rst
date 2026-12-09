@@ -389,6 +389,15 @@ Type annotation changes
 - If the caller is cancelled just after a connection (or its TLS handshake) completes, the
   stream is now closed instead of being leaked.
 
+`tornado.tcpserver`
+~~~~~~~~~~~~~~~~~~~
+
+- When an accepted connection can't be wrapped in TLS for a reason other than the client
+  disconnecting (for example, because the files named in dict-form ``ssl_options`` hold a
+  certificate and key that don't match, as can happen in the middle of replacing them), the
+  connection is now closed. The error is still logged. Previously the socket was left open,
+  and the client waited until its own timeout.
+
 `tornado.template`
 ~~~~~~~~~~~~~~~~~~
 
