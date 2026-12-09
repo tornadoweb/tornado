@@ -36,7 +36,6 @@ from http.client import responses as responses  # noqa: F401
 from ssl import SSLError
 import urllib.parse
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
-import warnings
 
 from tornado.escape import native_str, parse_qs_bytes, to_unicode, utf8
 from tornado.util import ObjectDict, unicode_type
@@ -509,6 +508,10 @@ class HTTPServerRequest:
        and ``version`` arguments are deprecated and will be removed in Tornado 6.7, along
        with the previously-deprecated ``host`` argument. At this time all remaining arguments
        will become keyword-only.
+
+    .. versionchanged:: 6.7
+       The ``method``, ``uri``, ``version``, and ``host`` arguments have been removed.
+       ``start_line`` is required, and all arguments are keyword-only.
     """
 
     path: str
@@ -519,45 +522,16 @@ class HTTPServerRequest:
 
     def __init__(
         self,
-        method: str | None = None,
-        uri: str | None = None,
-        version: str = "HTTP/1.0",
+        *,
+        start_line: RequestStartLine,
         headers: HTTPHeaders | None = None,
         body: bytes | None = None,
-        host: str | None = None,
         files: dict[str, list[HTTPFile]] | None = None,
         connection: HTTPConnection | None = None,
-        start_line: RequestStartLine | None = None,
         server_connection: object | None = None,
     ) -> None:
-        if method is not None or uri is not None:
-            warnings.warn(
-                "The method, uri, and version arguments to HTTPServerRequest are deprecated and "
-                "will be removed in Tornado 6.7. Use the start_line argument instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-        if start_line is None:
-            warnings.warn(
-                "The start_line argument to HTTPServerRequest will be required in Tornado 6.7.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            start_line = RequestStartLine(method or "GET", uri or "/", version)
-            del method, uri, version
         self.method, self.uri, self.version = start_line
-
         self.headers = headers or HTTPHeaders()
-        if host is not None:
-            warnings.warn(
-                "The host argument to HTTPServerRequest is deprecated and will be removed "
-                "in Tornado 6.7. Use headers['Host'] instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            self.headers["Host"] = host
-            del host
-
         self.body = body or b""
 
         # set remote IP and protocol

@@ -290,7 +290,7 @@ tornado.httputil.HTTPServerConnectionDelegate: class()
 tornado.httputil.HTTPServerConnectionDelegate.on_close: method(self, server_conn)
 tornado.httputil.HTTPServerConnectionDelegate.start_request: method(self, server_conn, request_conn)
 tornado.httputil.HTTPServerRequest: class()
-tornado.httputil.HTTPServerRequest.__init__: method(self, method=None, uri=None, version='HTTP/1.0', headers=None, body=None, host=None, files=None, connection=None, start_line=None, server_connection=None)
+tornado.httputil.HTTPServerRequest.__init__: method(self, *, start_line, headers=None, body=None, files=None, connection=None, server_connection=None)
 tornado.httputil.HTTPServerRequest.__repr__: method(self)
 tornado.httputil.HTTPServerRequest.arguments: attribute
 tornado.httputil.HTTPServerRequest.body: attribute

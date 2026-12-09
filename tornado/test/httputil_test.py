@@ -953,13 +953,22 @@ class FormatTimestampTest(TestCase):
 # but this tests the parts of the class that can be tested in isolation.
 class HTTPServerRequestTest(TestCase):
     def test_default_constructor(self):
-        # All parameters are formally optional, but uri is required
-        # (and has been for some time).  This test ensures that no
-        # more required parameters slip in.
-        with ignore_deprecation():
-            HTTPServerRequest(method="GET", uri="/")
-        # The new minimal construction uses the start_line parameter.
+        # start_line is the only required parameter. This test ensures
+        # that no more required parameters slip in.
         HTTPServerRequest(start_line=RequestStartLine("GET", "/", "HTTP/1.0"))
+
+    def test_removed_arguments(self):
+        # The method, uri, version, and host arguments were removed in 6.7,
+        # and the remaining arguments are keyword-only.
+        start_line = RequestStartLine("GET", "/", "HTTP/1.0")
+        with self.assertRaises(TypeError):
+            HTTPServerRequest(method="GET", uri="/")  # type: ignore
+        with self.assertRaises(TypeError):
+            HTTPServerRequest(start_line=start_line, host="example.com")  # type: ignore
+        with self.assertRaises(TypeError):
+            HTTPServerRequest("GET", "/")  # type: ignore
+        with self.assertRaises(TypeError):
+            HTTPServerRequest()  # type: ignore
 
     def test_body_is_a_byte_string(self):
         request = HTTPServerRequest(start_line=RequestStartLine("GET", "/", "HTTP/1.0"))
