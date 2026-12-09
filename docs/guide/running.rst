@@ -151,6 +151,68 @@ running on ports 8000 - 8003::
         }
     }
 
+.. _tls-configuration:
+
+TLS configuration
+~~~~~~~~~~~~~~~~~
+
+Tornado uses Python's `ssl` module and does not choose TLS algorithms itself.
+Key exchange comes from the OpenSSL library that your Python is linked
+against, and the certificate's key type and chain come from your certificate
+and CA. To check which OpenSSL you have, run
+``python -c "import ssl; print(ssl.OPENSSL_VERSION)"``.
+
+**Post-quantum key exchange.** With OpenSSL 3.5 or newer, Tornado's servers
+and ``simple_httpclient`` negotiate the hybrid post-quantum group
+``X25519MLKEM768`` by default, with any client or server that supports it. A
+hybrid group stays secure as long as either of its halves does. With older
+OpenSSL versions you get classical key exchange (usually ``X25519``). You
+don't need to change anything in Tornado to get hybrid key exchange, and
+some customizations turn it off:
+
+- Don't call ``SSLContext.set_ecdh_curve()``. It sets a single curve, which
+  disables hybrid key exchange.
+- On Python 3.15 and newer, you can choose groups with
+  ``SSLContext.set_groups()``, or with the ``groups`` key of the dict form of
+  ``ssl_options`` (see `.ssl_options_to_context`). Keep ``X25519MLKEM768`` in
+  the list unless you have a reason to remove it. On older Pythons, set
+  ``Groups`` in an OpenSSL configuration file (named by the ``OPENSSL_CONF``
+  environment variable) instead.
+- Stricter profiles that allow only ML-KEM-1024 based groups (as some
+  government policies require) get post-quantum key exchange only with
+  clients configured the same way. Clients using OpenSSL's defaults don't
+  offer those groups, so they fall back to a classical group if the server
+  allows one (such as ``secp384r1``) and fail to connect otherwise.
+
+On Python 3.15 and newer, a handler can see what was negotiated with
+``self.request.connection.stream.socket.group()``.
+
+To require TLS 1.3, set ``minimum_version`` on your `ssl.SSLContext`, or pass
+``minimum_version=ssl.TLSVersion.TLSv1_3`` in the dict form of
+``ssl_options``.
+
+**Rotating certificates.** If you pass an `ssl.SSLContext` as ``ssl_options``,
+call its `~ssl.SSLContext.load_cert_chain` method again with the new files.
+New connections use the new certificate, and existing ones are not affected.
+Do this on the `.IOLoop`'s thread (from another thread, use
+`.IOLoop.add_callback`; for a signal such as ``SIGHUP``, use
+`asyncio.loop.add_signal_handler`), because changing a context while it is
+used in a handshake is not safe. With multiple processes
+(`.TCPServer.start` or `.fork_processes`), each process has its own context
+and must reload it.
+
+If you pass the dict form of ``ssl_options`` to a server, the certificate
+and key files are read again for every connection, so replacing the files is
+enough. The two files are not read atomically: replace each file with an
+atomic rename, or put the key and certificate in a single ``certfile``.
+
+During a change of certificate algorithm (for example, from RSA to ECDSA),
+you can call `~ssl.SSLContext.load_cert_chain` once for each certificate, and
+OpenSSL will choose the one each client supports.
+
+For clients, Tornado loads the system's trusted CA certificates once per
+process, so changes to them take effect after a restart.
+
 Static files and aggressive file caching
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

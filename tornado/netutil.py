@@ -25,7 +25,7 @@ import ssl
 import stat
 import sys
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, cast
 
 from tornado.concurrent import dummy_executor, run_on_executor
 from tornado.ioloop import IOLoop
@@ -618,8 +618,24 @@ class OverrideResolver(Resolver):
 # to their SSLContext equivalents (the other arguments are still passed
 # to SSLContext.wrap_socket).
 _SSL_CONTEXT_KEYWORDS = frozenset(
-    ["ssl_version", "certfile", "keyfile", "cert_reqs", "ca_certs", "ciphers"]
+    [
+        "ssl_version",
+        "certfile",
+        "keyfile",
+        "cert_reqs",
+        "ca_certs",
+        "ciphers",
+        "groups",
+        "minimum_version",
+    ]
 )
+
+
+def _check_groups_supported() -> None:
+    if not hasattr(ssl.SSLContext, "set_groups"):
+        # Don't fall back to set_ecdh_curve: it accepts a single curve and
+        # would silently disable hybrid post-quantum key exchange.
+        raise ValueError("The groups key in ssl_options requires Python 3.15 or newer")
 
 
 def ssl_options_to_context(
@@ -634,10 +650,29 @@ def ssl_options_to_context(
     to its `~ssl.SSLContext` equivalent, and may be used when a component which accepts both forms
     needs to upgrade to the `~ssl.SSLContext` version to use features like SNI or ALPN.
 
+    The dict form accepts these keys:
+
+    * ``ssl_version``: the protocol passed to `ssl.SSLContext`.
+    * ``certfile`` and ``keyfile``: passed to `ssl.SSLContext.load_cert_chain`.
+    * ``cert_reqs``: sets `ssl.SSLContext.verify_mode`.
+    * ``ca_certs``: passed to `ssl.SSLContext.load_verify_locations`.
+    * ``ciphers``: passed to `ssl.SSLContext.set_ciphers` (this does not
+      affect TLS 1.3).
+    * ``groups``: a colon-separated list of key exchange groups (such as
+      ``"X25519MLKEM768:X25519"``), passed to ``ssl.SSLContext.set_groups``.
+      Requires Python 3.15 or newer; on older versions it raises
+      `ValueError`. See :ref:`tls-configuration`.
+    * ``minimum_version``: an `ssl.TLSVersion`, which sets
+      `ssl.SSLContext.minimum_version`.
+
     .. versionchanged:: 6.2
 
        Added server_side argument. Omitting this argument will result in a DeprecationWarning on
        Python 3.10.
+
+    .. versionchanged:: 6.7
+
+       Added the ``groups`` and ``minimum_version`` keys.
 
     """
     if isinstance(ssl_options, ssl.SSLContext):
@@ -666,6 +701,11 @@ def ssl_options_to_context(
         context.load_verify_locations(ssl_options["ca_certs"])
     if "ciphers" in ssl_options:
         context.set_ciphers(ssl_options["ciphers"])
+    if "groups" in ssl_options:
+        _check_groups_supported()
+        cast(Any, context).set_groups(ssl_options["groups"])
+    if "minimum_version" in ssl_options:
+        context.minimum_version = ssl_options["minimum_version"]
     if hasattr(ssl, "OP_NO_COMPRESSION"):
         # Disable TLS compression to avoid CRIME and related attacks.
         # This constant depends on openssl version 1.0.

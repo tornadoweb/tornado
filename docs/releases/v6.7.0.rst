@@ -325,6 +325,16 @@ Type annotation changes
 - When a task waiting to enter ``async with`` on a `.Semaphore` or `.Lock` is cancelled after
   the lock has been handed to it, the lock is now released instead of being held forever.
 
+`tornado.netutil`
+~~~~~~~~~~~~~~~~~
+
+- The dict form of ``ssl_options`` (for `.HTTPServer`, `.TCPServer`, `.HTTPRequest` and
+  `.SSLIOStream`) accepts two new keys: ``groups``, a colon-separated list of key exchange
+  groups passed to ``SSLContext.set_groups`` (Python 3.15 and newer only; on older versions
+  it raises `ValueError`), and ``minimum_version``, an `ssl.TLSVersion`. See the new
+  :ref:`tls-configuration` section of the user's guide, which also covers post-quantum key
+  exchange and certificate rotation.
+
 `tornado.platform.asyncio`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 

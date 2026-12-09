@@ -48,7 +48,7 @@ from tornado.test.util import (
     curl_uses_schannel,
     skipNotCPython,
 )
-from tornado.testing import ExpectLog, gen_test
+from tornado.testing import ExpectLog, bind_unused_port, gen_test
 from tornado.web import Application, RequestHandler, stream_request_body
 
 
@@ -155,6 +155,146 @@ class SSLTest(AsyncHTTPSTestCase):
                     # it cleanly, since it does not read the whole request.
                     pass
         self.assertFalse(expect_log.logged_stack)
+
+
+class NegotiatedTLSHandler(RequestHandler):
+    def get(self):
+        sock = typing.cast(typing.Any, self.request.connection).stream.socket
+        group = sock.group() if hasattr(sock, "group") else None
+        self.write(dict(group=group, version=sock.version()))
+
+
+_HYBRID_GROUP = "X25519MLKEM768"
+
+
+def _supports_hybrid_key_exchange() -> bool:
+    # SSLContext.get_groups and SSLSocket.group are new in Python 3.15;
+    # ML-KEM needs OpenSSL 3.5.
+    return hasattr(ssl.SSLSocket, "group") and _HYBRID_GROUP in typing.cast(
+        typing.Any, ssl.create_default_context()
+    ).get_groups(include_aliases=True)
+
+
+skipIfNoGroupsAPI = unittest.skipIf(
+    not hasattr(ssl.SSLContext, "set_groups"),
+    "SSLContext.set_groups requires Python 3.15",
+)
+
+
+class TLSConfigurationTest(AsyncTestCase):
+    """Key exchange and protocol settings that reach OpenSSL.
+
+    Tornado sets no key exchange groups itself, so by default it gets
+    whatever OpenSSL negotiates (hybrid post-quantum key exchange with
+    OpenSSL 3.5 and newer). These tests make sure that stays true for the
+    default contexts and the dict form of ``ssl_options``, and that the
+    dict form's ``groups`` and ``minimum_version`` keys are applied.
+    """
+
+    async def negotiate(
+        self, server_ssl_options, **fetch_kwargs
+    ) -> dict[str, typing.Any]:
+        sock, port = bind_unused_port()
+        server = HTTPServer(
+            Application([("/", NegotiatedTLSHandler)]), ssl_options=server_ssl_options
+        )
+        server.add_socket(sock)
+        client = SimpleAsyncHTTPClient(force_instance=True)
+        try:
+            fetch_kwargs.setdefault("validate_cert", False)
+            response = await client.fetch(
+                "https://127.0.0.1:%d/" % port, **fetch_kwargs
+            )
+            result: dict[str, typing.Any] = json_decode(response.body)
+            return result
+        finally:
+            client.close()
+            server.stop()
+
+    def default_server_context(self) -> ssl.SSLContext:
+        ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        opts = AsyncHTTPSTestCase.default_ssl_options()
+        ctx.load_cert_chain(opts["certfile"], opts["keyfile"])
+        return ctx
+
+    @unittest.skipIf(
+        not _supports_hybrid_key_exchange(),
+        "needs Python 3.15+ with OpenSSL 3.5+",
+    )
+    @gen_test
+    async def test_default_hybrid_key_exchange(self):
+        cases: list[tuple[str, typing.Any, dict[str, typing.Any]]] = [
+            ("dict", AsyncHTTPSTestCase.default_ssl_options(), {}),
+            ("SSLContext", self.default_server_context(), {}),
+        ]
+        for desc, server_opts, client_kwargs in cases:
+            with self.subTest(desc):
+                result = await self.negotiate(server_opts, **client_kwargs)
+                self.assertEqual(result["group"], _HYBRID_GROUP)
+
+    @skipIfNoGroupsAPI
+    @gen_test
+    async def test_groups_server(self):
+        opts = dict(AsyncHTTPSTestCase.default_ssl_options(), groups="secp384r1")
+        result = await self.negotiate(opts)
+        self.assertEqual(result["group"], "secp384r1")
+
+    @skipIfNoGroupsAPI
+    @gen_test
+    async def test_groups_client(self):
+        result = await self.negotiate(
+            AsyncHTTPSTestCase.default_ssl_options(),
+            ssl_options=dict(cert_reqs=ssl.CERT_NONE, groups="secp384r1"),
+        )
+        self.assertEqual(result["group"], "secp384r1")
+
+    @skipIfNoGroupsAPI
+    def test_groups_invalid(self):
+        # An unknown group is reported when the server is created, not
+        # on every connection.
+        opts = dict(AsyncHTTPSTestCase.default_ssl_options(), groups="bogus")
+        with self.assertRaises(ssl.SSLError):
+            HTTPServer(Application(), ssl_options=opts)
+
+    @unittest.skipIf(hasattr(ssl.SSLContext, "set_groups"), "set_groups is available")
+    def test_groups_unsupported(self):
+        # Without set_groups the key is an error, not silently ignored or
+        # emulated with set_ecdh_curve (which would disable hybrid key
+        # exchange).
+        opts = dict(AsyncHTTPSTestCase.default_ssl_options(), groups="X25519")
+        with self.assertRaises(ValueError):
+            HTTPServer(Application(), ssl_options=opts)
+        with self.assertRaises(ValueError):
+            netutil.ssl_options_to_context(
+                dict(cert_reqs=ssl.CERT_NONE, groups="X25519"), server_side=False
+            )
+
+    @gen_test
+    async def test_minimum_version(self):
+        opts = dict(
+            AsyncHTTPSTestCase.default_ssl_options(),
+            minimum_version=ssl.TLSVersion.TLSv1_3,
+        )
+        result = await self.negotiate(opts)
+        self.assertEqual(result["version"], "TLSv1.3")
+        # A client limited to TLS 1.2 can't connect.
+        client_ctx = ssl.create_default_context()
+        client_ctx.check_hostname = False
+        client_ctx.verify_mode = ssl.CERT_NONE
+        client_ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+        with ExpectLog(gen_log, "SSL Error", level=logging.INFO, required=False):
+            with self.assertRaises(ssl.SSLError):
+                await self.negotiate(opts, ssl_options=client_ctx)
+
+    @gen_test
+    async def test_minimum_version_client(self):
+        result = await self.negotiate(
+            AsyncHTTPSTestCase.default_ssl_options(),
+            ssl_options=dict(
+                cert_reqs=ssl.CERT_NONE, minimum_version=ssl.TLSVersion.TLSv1_3
+            ),
+        )
+        self.assertEqual(result["version"], "TLSv1.3")
 
 
 class SSLClientCertificateTest(AsyncHTTPSTestCase):
