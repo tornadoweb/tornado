@@ -4180,7 +4180,16 @@ def create_signed_value(
             DeprecationWarning,
             stacklevel=2,
         )
-        assert not isinstance(secret, dict)
+        if isinstance(secret, dict):
+            # Version 1 values carry no key version, and decode verifies
+            # them with key version 1, so sign them with it too. The
+            # key_version argument has no meaning for version 1.
+            if 1 not in secret:
+                raise ValueError(
+                    "Key version 1 must be present in the secret dict to "
+                    "create a version 1 signed value"
+                )
+            secret = secret[1]
         signature = _create_signature_v1(secret, name, value, timestamp)
         value = b"|".join([value, timestamp, signature])
         return value
