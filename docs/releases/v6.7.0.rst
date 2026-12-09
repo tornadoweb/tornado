@@ -175,6 +175,11 @@ Deprecation notices
 - OAuth 1.0 in `.OAuthMixin` (setting ``_OAUTH_VERSION = "1.0"``, or any value other than
   ``"1.0a"``) is deprecated and emits a `DeprecationWarning`. It will be removed in Tornado
   6.8. Use OAuth 1.0a, the default (`.TwitterMixin` already does).
+- The ``xsrf_cookies`` `.Application` setting is deprecated and emits a `DeprecationWarning`
+  (as announced in Tornado 6.6). ``cross_origin_protection``, now on by default, protects
+  against XSRF without changes to forms or JavaScript; see :ref:`xsrf-cookies` for how the
+  two interact. ``xsrf_cookies`` still works and will not be removed before Tornado 7.0.
+  The demos no longer use it.
 - `.BaseIOStream.read_until_close` is deprecated. Use `.BaseIOStream.read_bytes` with
   ``partial=True`` in a loop for finer flow control and clearer error reporting.
 - Version 1 of the signed value format (``version=1`` in `.RequestHandler.set_signed_cookie`,

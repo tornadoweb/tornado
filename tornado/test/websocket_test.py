@@ -777,6 +777,11 @@ class WebSocketOriginTest(WebSocketBaseTestCase):
     # cross_origin_protection setting. (Basic Origin/Host comparisons are
     # covered in WebSocketTest).
     def get_app(self):
+        # xsrf_cookies is deprecated but still tested.
+        with ignore_deprecation():
+            return self._get_app()
+
+    def _get_app(self):
         return Application(
             [
                 ("/echo", EchoHandler),
