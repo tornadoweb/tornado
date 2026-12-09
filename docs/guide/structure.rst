@@ -72,6 +72,20 @@ supplies the *initialization arguments* which will be passed to
 name, which will allow it to be used with
 `.RequestHandler.reverse_url`.
 
+.. note::
+
+   The routing table is not a way to control access. Rules are matched against
+   the path as the client sent it: percent-encoded characters are not decoded
+   (``/%61dmin/`` does not match a rule for ``/admin/``), and ``.`` and ``..``
+   segments are not resolved (``/./admin/`` does not match it either). So a
+   resource can often be reached through URLs that match different rules. In
+   particular, a narrow rule placed before a broader one (such as an
+   ``/admin/.*`` handler that checks permissions, followed by a
+   `.StaticFileHandler` for ``/.*`` whose directory also contains the admin
+   files) does not keep requests from reaching the broader handler. Check
+   permissions in the handler that serves each resource (for example with
+   `.authenticated` or in `~.RequestHandler.prepare`).
+
 For example, in this fragment the root URL ``/`` is mapped to
 ``MainHandler`` and URLs of the form ``/story/`` followed by a number
 are mapped to ``StoryHandler``.  That number is passed (as a string) to
