@@ -434,7 +434,8 @@ Type annotation changes
 - `.RequestHandler.set_cookie` now accepts spaces and control characters in cookie
   values; they are quoted by the standard library's cookie module.
 - When ``cookie_secret`` is a dict of keys, version 1 signed values are now verified with
-  key version 1. This allows applications to migrate from version 1 signed values; see
+  key version 1, and can also be created with a dict ``cookie_secret`` (signed with
+  key version 1). This allows applications to migrate from version 1 signed values; see
   "Deprecation notices" above.
 - When the ``xsrf_cookie_kwargs`` setting is used without ``expires_days``, the ``_xsrf``
   cookie for anonymous users is a session cookie again after a logged-in user has been
