@@ -162,6 +162,11 @@ Backwards-incompatible changes
   relative names in ``{% include %}`` and ``{% extends %}`` relative to their own directory,
   as templates loaded with a relative path already did. Previously such names were resolved
   relative to the loader's root.
+- The deprecated ``method``, ``uri``, ``version``, and ``host`` arguments to the
+  `.HTTPServerRequest` constructor have been removed. ``start_line`` is now required, and
+  all arguments are keyword-only. Code that creates requests directly (for example, in
+  tests) should pass ``start_line=RequestStartLine(method, uri, version)`` and set the
+  ``Host`` header in ``headers``.
 - `.PeriodicCallback` now raises `ValueError` for a zero or negative `datetime.timedelta`
   ``callback_time``, as it already did for numbers.
 - On Python 3.16, which removes asyncio's event loop policy system, the deprecated
