@@ -1,6 +1,7 @@
 import errno
 import signal
 import socket
+import ssl
 import sys
 import time
 import typing
@@ -11,13 +12,18 @@ from tornado.netutil import (
     BlockingResolver,
     OverrideResolver,
     ThreadedResolver,
+    _client_ssl_defaults,
+    _client_ssl_noverify,
+    _server_ssl_defaults,
     bind_sockets,
     is_valid_ip,
+    ssl_options_to_context,
 )
 from tornado.test.util import (
     AsyncTestCase,
     TestCase,
     abstract_base_test,
+    ignore_deprecation,
     skipIfNoNetwork,
 )
 from tornado.testing import bind_unused_port, gen_test
@@ -216,3 +222,41 @@ class TestPortAllocation(TestCase):
             sock.close()
             for sock in sockets:
                 sock.close()
+
+
+class SSLContextDefaultsTest(TestCase):
+    def test_no_compression(self):
+        # Tornado relies on Python's default of OP_NO_COMPRESSION (set for
+        # every SSLContext since Python 3.6) to prevent CRIME-style attacks
+        # on TLS compression. Check every kind of context Tornado creates.
+        with ignore_deprecation():
+            # Some older protocol constants are deprecated.
+            versions = [
+                getattr(ssl, name)
+                for name in [
+                    "PROTOCOL_TLS",
+                    "PROTOCOL_TLS_SERVER",
+                    "PROTOCOL_TLS_CLIENT",
+                    "PROTOCOL_TLSv1_2",
+                ]
+                if hasattr(ssl, name)
+            ]
+        contexts = {
+            "client defaults": _client_ssl_defaults(),
+            "client noverify": _client_ssl_noverify(),
+            "server defaults": _server_ssl_defaults(),
+        }
+        for server_side in (None, True, False):
+            with ignore_deprecation():
+                # server_side=None uses the deprecated PROTOCOL_TLS.
+                ctx = ssl_options_to_context({}, server_side=server_side)
+            contexts["dict, server_side=%s" % server_side] = ctx
+            for version in versions:
+                with ignore_deprecation():
+                    ctx = ssl_options_to_context(
+                        dict(ssl_version=version), server_side=server_side
+                    )
+                contexts["dict, %r, server_side=%s" % (version, server_side)] = ctx
+        for name, ctx in contexts.items():
+            with self.subTest(name):
+                self.assertTrue(ctx.options & ssl.OP_NO_COMPRESSION)

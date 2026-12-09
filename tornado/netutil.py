@@ -43,11 +43,7 @@ from tornado.util import Configurable, errno_from_exception
 # tornado.process.fork_processes), which is unsafe.
 @functools.lru_cache(maxsize=1)
 def _client_ssl_defaults() -> ssl.SSLContext:
-    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
-    if hasattr(ssl, "OP_NO_COMPRESSION"):
-        # See netutil.ssl_options_to_context
-        ctx.options |= ssl.OP_NO_COMPRESSION
-    return ctx
+    return ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
 
 
 @functools.lru_cache(maxsize=1)
@@ -61,17 +57,12 @@ def _client_ssl_noverify() -> ssl.SSLContext:
     ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    if hasattr(ssl, "OP_NO_COMPRESSION"):
-        ctx.options |= ssl.OP_NO_COMPRESSION
     return ctx
 
 
 @functools.lru_cache(maxsize=1)
 def _server_ssl_defaults() -> ssl.SSLContext:
-    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    if hasattr(ssl, "OP_NO_COMPRESSION"):
-        ctx.options |= ssl.OP_NO_COMPRESSION
-    return ctx
+    return ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
 
 
 # ThreadedResolver runs getaddrinfo on a thread. If the hostname is unicode,
@@ -706,12 +697,8 @@ def ssl_options_to_context(
         cast(Any, context).set_groups(ssl_options["groups"])
     if "minimum_version" in ssl_options:
         context.minimum_version = ssl_options["minimum_version"]
-    if hasattr(ssl, "OP_NO_COMPRESSION"):
-        # Disable TLS compression to avoid CRIME and related attacks.
-        # This constant depends on openssl version 1.0.
-        # TODO: Do we need to do this ourselves or can we trust
-        # the defaults?
-        context.options |= ssl.OP_NO_COMPRESSION
+    # TLS compression (CRIME) needs no handling here: every SSLContext has
+    # had OP_NO_COMPRESSION set by default since Python 3.6.
     return context
 
 
