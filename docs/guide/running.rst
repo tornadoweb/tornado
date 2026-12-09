@@ -191,6 +191,13 @@ To require TLS 1.3, set ``minimum_version`` on your `ssl.SSLContext`, or pass
 ``minimum_version=ssl.TLSVersion.TLSv1_3`` in the dict form of
 ``ssl_options``.
 
+If an algorithm needs to be retired, the same applies to TLS 1.3 cipher suites
+(``set_ciphersuites``, or the ``ciphersuites`` key) and to the signature
+algorithms used in the handshake (``set_server_sigalgs`` and
+``set_client_sigalgs``, or the ``server_sigalgs`` and ``client_sigalgs``
+keys), all on Python 3.15 and newer. The older ``ciphers`` setting does not
+affect TLS 1.3.
+
 **Rotating certificates.** If you pass an `ssl.SSLContext` as ``ssl_options``,
 call its `~ssl.SSLContext.load_cert_chain` method again with the new files.
 New connections use the new certificate, and existing ones are not affected.

@@ -27,7 +27,7 @@ from tornado.ioloop import IOLoop
 from tornado.iostream import IOStream, SSLIOStream
 from tornado.log import app_log
 from tornado.netutil import (
-    _check_groups_supported,
+    _apply_ssl_string_settings,
     _DEFAULT_BACKLOG,
     add_accept_handler,
     bind_sockets,
@@ -153,12 +153,12 @@ class TCPServer:
                 raise ValueError(
                     'keyfile "%s" does not exist' % self.ssl_options["keyfile"]
                 )
-            if "groups" in self.ssl_options:
-                # The dict is converted for every connection; report an
-                # unsupported Python or an unknown group name now.
-                _check_groups_supported()
-                ctx: Any = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-                ctx.set_groups(self.ssl_options["groups"])
+            # The dict is converted for every connection. Report an
+            # unsupported Python or an unknown group, cipher suite or
+            # signature algorithm name now.
+            _apply_ssl_string_settings(
+                ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), self.ssl_options
+            )
 
     def listen(
         self,

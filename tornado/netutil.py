@@ -25,7 +25,7 @@ import ssl
 import stat
 import sys
 from collections.abc import Awaitable, Callable
-from typing import Any, cast
+from typing import Any
 
 from tornado.concurrent import dummy_executor, run_on_executor
 from tornado.ioloop import IOLoop
@@ -617,16 +617,39 @@ _SSL_CONTEXT_KEYWORDS = frozenset(
         "ca_certs",
         "ciphers",
         "groups",
+        "ciphersuites",
+        "server_sigalgs",
+        "client_sigalgs",
         "minimum_version",
+        "maximum_version",
+        "verify_flags",
     ]
 )
 
+# Keys of the dict form of ssl_options that are passed to an SSLContext
+# method taking a colon-separated OpenSSL string. These methods are new in
+# Python 3.15. On older versions the key raises an error rather than being
+# ignored or emulated (for groups, the only fallback would be
+# set_ecdh_curve, which accepts a single curve and would silently disable
+# hybrid post-quantum key exchange).
+_SSL_CONTEXT_STRING_SETTERS = {
+    "groups": "set_groups",
+    "ciphersuites": "set_ciphersuites",
+    "server_sigalgs": "set_server_sigalgs",
+    "client_sigalgs": "set_client_sigalgs",
+}
 
-def _check_groups_supported() -> None:
-    if not hasattr(ssl.SSLContext, "set_groups"):
-        # Don't fall back to set_ecdh_curve: it accepts a single curve and
-        # would silently disable hybrid post-quantum key exchange.
-        raise ValueError("The groups key in ssl_options requires Python 3.15 or newer")
+
+def _apply_ssl_string_settings(
+    context: ssl.SSLContext, ssl_options: dict[str, Any]
+) -> None:
+    for key, method in _SSL_CONTEXT_STRING_SETTERS.items():
+        if key in ssl_options:
+            if not hasattr(context, method):
+                raise ValueError(
+                    "The %s key in ssl_options requires Python 3.15 or newer" % key
+                )
+            getattr(context, method)(ssl_options[key])
 
 
 def ssl_options_to_context(
@@ -649,12 +672,30 @@ def ssl_options_to_context(
     * ``ca_certs``: passed to `ssl.SSLContext.load_verify_locations`.
     * ``ciphers``: passed to `ssl.SSLContext.set_ciphers` (this does not
       affect TLS 1.3).
-    * ``groups``: a colon-separated list of key exchange groups (such as
+    * ``ciphersuites``: the TLS 1.3 cipher suites, passed to
+      ``ssl.SSLContext.set_ciphersuites``.
+    * ``groups``: the key exchange groups (such as
       ``"X25519MLKEM768:X25519"``), passed to ``ssl.SSLContext.set_groups``.
-      Requires Python 3.15 or newer; on older versions it raises
-      `ValueError`. See :ref:`tls-configuration`.
-    * ``minimum_version``: an `ssl.TLSVersion`, which sets
-      `ssl.SSLContext.minimum_version`.
+      See :ref:`tls-configuration`.
+    * ``server_sigalgs``: the signature algorithms allowed for the server's
+      handshake signature, passed to ``ssl.SSLContext.set_server_sigalgs``.
+      In a client's options, this limits what the client accepts from the
+      server.
+    * ``client_sigalgs``: the same for a client certificate's signature,
+      passed to ``ssl.SSLContext.set_client_sigalgs``.
+    * ``minimum_version`` and ``maximum_version``: `ssl.TLSVersion` values,
+      which set `ssl.SSLContext.minimum_version` and
+      `ssl.SSLContext.maximum_version`.
+    * ``verify_flags``: `ssl.VerifyFlags`, which replace
+      `ssl.SSLContext.verify_flags`. The dict form starts from a plain
+      `ssl.SSLContext`, whose only default flag is
+      ``VERIFY_X509_TRUSTED_FIRST``; `ssl.create_default_context` also sets
+      ``VERIFY_X509_STRICT`` and ``VERIFY_X509_PARTIAL_CHAIN`` (since Python
+      3.13).
+
+    ``ciphersuites``, ``groups``, ``server_sigalgs`` and ``client_sigalgs``
+    take colon-separated lists in OpenSSL's syntax. They require Python 3.15
+    or newer; on older versions they raise `ValueError`.
 
     .. versionchanged:: 6.2
 
@@ -663,7 +704,9 @@ def ssl_options_to_context(
 
     .. versionchanged:: 6.7
 
-       Added the ``groups`` and ``minimum_version`` keys.
+       Added the ``ciphersuites``, ``groups``, ``server_sigalgs``,
+       ``client_sigalgs``, ``minimum_version``, ``maximum_version``, and
+       ``verify_flags`` keys.
 
     """
     if isinstance(ssl_options, ssl.SSLContext):
@@ -692,11 +735,13 @@ def ssl_options_to_context(
         context.load_verify_locations(ssl_options["ca_certs"])
     if "ciphers" in ssl_options:
         context.set_ciphers(ssl_options["ciphers"])
-    if "groups" in ssl_options:
-        _check_groups_supported()
-        cast(Any, context).set_groups(ssl_options["groups"])
+    _apply_ssl_string_settings(context, ssl_options)
     if "minimum_version" in ssl_options:
         context.minimum_version = ssl_options["minimum_version"]
+    if "maximum_version" in ssl_options:
+        context.maximum_version = ssl_options["maximum_version"]
+    if "verify_flags" in ssl_options:
+        context.verify_flags = ssl_options["verify_flags"]
     # TLS compression (CRIME) needs no handling here: every SSLContext has
     # had OP_NO_COMPRESSION set by default since Python 3.6.
     return context
