@@ -535,9 +535,6 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
                 ssl_ctx.verify_mode = ssl.CERT_NONE
             if client_cert is not None:
                 ssl_ctx.load_cert_chain(client_cert, client_key)
-            if hasattr(ssl, "OP_NO_COMPRESSION"):
-                # See netutil.ssl_options_to_context
-                ssl_ctx.options |= ssl.OP_NO_COMPRESSION
             return ssl_ctx
         return None
 

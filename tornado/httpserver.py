@@ -85,7 +85,9 @@ class HTTPServer(TCPServer, Configurable, httputil.HTTPServerConnectionDelegate)
     To make this server serve SSL traffic, send the ``ssl_options`` keyword
     argument with an `ssl.SSLContext` object. For compatibility with older
     versions of Python ``ssl_options`` may also be a dictionary of keyword
-    arguments for the `ssl.SSLContext.wrap_socket` method.::
+    arguments for the `ssl.SSLContext.wrap_socket` method (see
+    `.ssl_options_to_context` for the supported keys, and
+    :ref:`tls-configuration` for key exchange and certificate rotation)::
 
        ssl_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
        ssl_ctx.load_cert_chain(os.path.join(data_dir, "mydomain.crt"),
