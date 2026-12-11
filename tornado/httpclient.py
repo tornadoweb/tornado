@@ -171,8 +171,20 @@ class AsyncHTTPClient(Configurable):
         client = AsyncHTTPClient(force_instance=True,
             defaults=dict(user_agent="MyUserAgent"))
 
-    ``auth_username``, ``auth_password``, and ``headers`` may not be set
-    in ``defaults``. Credentials set for the whole client would be sent
+    ``headers`` may be set in ``defaults`` (as a `dict` or
+    `.HTTPHeaders`); those headers are sent with every request, merged
+    with the request's own headers. A header set on the request itself
+    takes precedence over a default header of the same name (compared
+    case-insensitively), and the default is then not sent at all for
+    that request. Because default headers go to every server the
+    client talks to, be careful with credentials in them: an
+    ``Authorization`` or ``Cookie`` default header is stripped when
+    ``simple_httpclient`` follows a redirect to another origin (and
+    ``curl_httpclient`` follows libcurl's rules), but it is still sent
+    on the initial request to whatever URL is fetched.
+
+    ``auth_username`` and ``auth_password`` may not be set in
+    ``defaults``. Credentials set for the whole client would be sent
     to every server it talks to, including any server a redirect leads
     to; pass them with each request instead.
 
@@ -180,11 +192,12 @@ class AsyncHTTPClient(Configurable):
        The ``io_loop`` argument (deprecated since version 4.1) has been removed.
 
     .. versionchanged:: 6.7
-       ``auth_username``, ``auth_password``, and ``headers`` in ``defaults``
-       raise `ValueError`. Default headers were never applied (a request
-       always has its own headers object), and default credentials were
-       sent to every server, including the target of a cross-origin
-       redirect.
+       ``auth_username`` and ``auth_password`` in ``defaults`` raise
+       `ValueError`; default credentials were sent to every server,
+       including the target of a cross-origin redirect. ``headers`` in
+       ``defaults`` is now applied as described above; previously it
+       was silently ignored, since a request always has its own
+       headers object.
 
     """
 
@@ -231,7 +244,7 @@ class AsyncHTTPClient(Configurable):
         self.defaults = dict(HTTPRequest._DEFAULTS)
         if defaults is not None:
             disallowed = sorted(
-                {"auth_username", "auth_password", "headers"}.intersection(defaults)
+                {"auth_username", "auth_password"}.intersection(defaults)
             )
             if disallowed:
                 raise ValueError(
@@ -239,6 +252,22 @@ class AsyncHTTPClient(Configurable):
                     "pass them with each request instead" % ", ".join(disallowed)
                 )
             self.defaults.update(defaults)
+            if "headers" in defaults:
+                # Copy (and validate) the default headers now, so that
+                # later changes to the caller's dict or HTTPHeaders do
+                # not affect this client, and invalid headers fail here
+                # rather than on the first fetch. fetch() merges them
+                # into each request; see the class docstring.
+                headers = defaults["headers"]
+                if headers is None:
+                    self.defaults["headers"] = httputil.HTTPHeaders()
+                elif isinstance(headers, (dict, httputil.HTTPHeaders)):
+                    self.defaults["headers"] = httputil.HTTPHeaders(headers)
+                else:
+                    raise TypeError(
+                        "headers in AsyncHTTPClient defaults must be a dict "
+                        "or HTTPHeaders, not %r" % (headers,)
+                    )
         self._closed = False
 
     def close(self) -> None:
@@ -313,6 +342,24 @@ class AsyncHTTPClient(Configurable):
             # We may modify this (to add Host, Accept-Encoding, etc),
             # so make sure we don't modify the caller's object or its headers.
             request = request.copy()
+        # Merge in any default headers. This is done here, on the
+        # request copy, rather than in _RequestProxy, so that both
+        # implementations (and the redirect handling in
+        # simple_httpclient, which copies these headers and strips
+        # Authorization/Cookie on a cross-origin redirect) see one
+        # concrete headers object. Headers already on the request win,
+        # case-insensitively; all values of a multi-valued default
+        # header are sent unless the request sets that header itself.
+        default_headers = self.defaults.get("headers")
+        if isinstance(default_headers, dict):
+            # initialize() stores an HTTPHeaders, but tolerate a dict
+            # assigned to self.defaults after construction.
+            default_headers = httputil.HTTPHeaders(default_headers)
+        if isinstance(default_headers, httputil.HTTPHeaders) and default_headers:
+            present = {name.lower() for name in request.headers}
+            for name, value in default_headers.get_all():
+                if name.lower() not in present:
+                    request.headers.add(name, value)
         request_proxy = _RequestProxy(request, self.defaults)
         future: Future[HTTPResponse] = Future()
 
