@@ -183,18 +183,22 @@ class AsyncHTTPClient(Configurable):
     ``curl_httpclient`` follows libcurl's rules), but it is still sent
     on the initial request to whatever URL is fetched.
 
-    ``auth_username`` and ``auth_password`` may not be set in
-    ``defaults``. Credentials set for the whole client would be sent
-    to every server it talks to, including any server a redirect leads
-    to; pass them with each request instead.
+    ``auth_username``, ``auth_password``, ``body``, and ``body_producer``
+    may not be set in ``defaults``. Credentials set for the whole client
+    would be sent to every server it talks to, including any server a
+    redirect leads to, and a body set for the whole client would be sent
+    again when a redirect changes the method to ``GET``; pass them with
+    each request instead.
 
     .. versionchanged:: 5.0
        The ``io_loop`` argument (deprecated since version 4.1) has been removed.
 
     .. versionchanged:: 6.7
-       ``auth_username`` and ``auth_password`` in ``defaults`` raise
-       `ValueError`; default credentials were sent to every server,
-       including the target of a cross-origin redirect. ``headers`` in
+       ``auth_username``, ``auth_password``, ``body``, and
+       ``body_producer`` in ``defaults`` raise `ValueError`; default
+       credentials were sent to every server, including the target of a
+       cross-origin redirect, and a default body was sent again after a
+       redirect that changes the method to ``GET``. ``headers`` in
        ``defaults`` is now applied as described above; previously it
        was silently ignored, since a request always has its own
        headers object.
@@ -244,7 +248,12 @@ class AsyncHTTPClient(Configurable):
         self.defaults = dict(HTTPRequest._DEFAULTS)
         if defaults is not None:
             disallowed = sorted(
-                {"auth_username", "auth_password"}.intersection(defaults)
+                {
+                    "auth_username",
+                    "auth_password",
+                    "body",
+                    "body_producer",
+                }.intersection(defaults)
             )
             if disallowed:
                 raise ValueError(
