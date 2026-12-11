@@ -91,10 +91,13 @@ Backwards-incompatible changes
   in the request's path or query.
 - A ``multipart/form-data`` request whose ``Content-Type`` has more than one ``boundary``
   parameter is now rejected with a 400 error instead of using the first one.
-- `.AsyncHTTPClient` now raises `ValueError` if ``auth_username`` or ``auth_password``
-  is set in its ``defaults``. Default credentials were sent to every server the client
-  talked to, including the target of a cross-origin redirect; pass them with each
-  request instead. Other defaults, including client certificates, are still allowed.
+- `.AsyncHTTPClient` now raises `ValueError` if ``auth_username``, ``auth_password``,
+  ``body``, or ``body_producer`` is set in its ``defaults``. Default credentials were
+  sent to every server the client talked to, including the target of a cross-origin
+  redirect, and a default body was sent again after a redirect that changes the method
+  to ``GET`` (which the 6.6.2 fix for a request's own ``body_producer`` did not cover).
+  Pass credentials and bodies with each request instead. Other defaults, including
+  client certificates, are still allowed.
 - ``headers`` in `.AsyncHTTPClient` ``defaults`` is now applied: the default headers
   are sent with every request, merged with the request's own headers, and a header set
   on the request itself takes precedence (case-insensitively). Previously default
@@ -166,6 +169,11 @@ Backwards-incompatible changes
   relative names in ``{% include %}`` and ``{% extends %}`` relative to their own directory,
   as templates loaded with a relative path already did. Previously such names were resolved
   relative to the loader's root.
+- The deprecated ``method``, ``uri``, ``version``, and ``host`` arguments to the
+  `.HTTPServerRequest` constructor have been removed. ``start_line`` is now required, and
+  all arguments are keyword-only. Code that creates requests directly (for example, in
+  tests) should pass ``start_line=RequestStartLine(method, uri, version)`` and set the
+  ``Host`` header in ``headers``.
 - `.PeriodicCallback` now raises `ValueError` for a zero or negative `datetime.timedelta`
   ``callback_time``, as it already did for numbers.
 - On Python 3.16, which removes asyncio's event loop policy system, the deprecated
@@ -179,6 +187,11 @@ Deprecation notices
 - OAuth 1.0 in `.OAuthMixin` (setting ``_OAUTH_VERSION = "1.0"``, or any value other than
   ``"1.0a"``) is deprecated and emits a `DeprecationWarning`. It will be removed in Tornado
   6.8. Use OAuth 1.0a, the default (`.TwitterMixin` already does).
+- The ``xsrf_cookies`` `.Application` setting is deprecated and emits a `DeprecationWarning`
+  (as announced in Tornado 6.6). ``cross_origin_protection``, now on by default, protects
+  against XSRF without changes to forms or JavaScript; see :ref:`xsrf-cookies` for how the
+  two interact. ``xsrf_cookies`` still works and will not be removed before Tornado 7.0.
+  The demos no longer use it.
 - `.BaseIOStream.read_until_close` is deprecated. Use `.BaseIOStream.read_bytes` with
   ``partial=True`` in a loop for finer flow control and clearer error reporting.
 - Version 1 of the signed value format (``version=1`` in `.RequestHandler.set_signed_cookie`,
@@ -329,6 +342,18 @@ Type annotation changes
 - When a task waiting to enter ``async with`` on a `.Semaphore` or `.Lock` is cancelled after
   the lock has been handed to it, the lock is now released instead of being held forever.
 
+`tornado.netutil`
+~~~~~~~~~~~~~~~~~
+
+- The dict form of ``ssl_options`` (for `.HTTPServer`, `.TCPServer`, `.HTTPRequest` and
+  `.SSLIOStream`) accepts new keys that are passed through to `ssl.SSLContext`:
+  ``groups`` (key exchange groups), ``ciphersuites`` (TLS 1.3 cipher suites),
+  ``server_sigalgs`` and ``client_sigalgs`` (handshake signature algorithms),
+  ``minimum_version``, ``maximum_version``, and ``verify_flags``. The first four need the
+  ``SSLContext`` methods added in Python 3.15, and raise `ValueError` on older versions. See
+  `.ssl_options_to_context` and the new :ref:`tls-configuration` section of the user's
+  guide, which also covers post-quantum key exchange and certificate rotation.
+
 `tornado.platform.asyncio`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -382,6 +407,15 @@ Type annotation changes
 
 - If the caller is cancelled just after a connection (or its TLS handshake) completes, the
   stream is now closed instead of being leaked.
+
+`tornado.tcpserver`
+~~~~~~~~~~~~~~~~~~~
+
+- When an accepted connection can't be wrapped in TLS for a reason other than the client
+  disconnecting (for example, because the files named in dict-form ``ssl_options`` hold a
+  certificate and key that don't match, as can happen in the middle of replacing them), the
+  connection is now closed. The error is still logged. Previously the socket was left open,
+  and the client waited until its own timeout.
 
 `tornado.template`
 ~~~~~~~~~~~~~~~~~~
