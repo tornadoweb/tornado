@@ -91,12 +91,16 @@ Backwards-incompatible changes
   in the request's path or query.
 - A ``multipart/form-data`` request whose ``Content-Type`` has more than one ``boundary``
   parameter is now rejected with a 400 error instead of using the first one.
-- `.AsyncHTTPClient` now raises `ValueError` if ``auth_username``, ``auth_password``, or
-  ``headers`` is set in its ``defaults``. Default headers were never applied (every request
-  has its own headers object, so the default was silently ignored), and default credentials
-  were sent to every server the client talked to, including the target of a cross-origin
-  redirect. Pass credentials and headers with each request instead. Other defaults,
-  including client certificates, are still allowed.
+- `.AsyncHTTPClient` now raises `ValueError` if ``auth_username`` or ``auth_password``
+  is set in its ``defaults``. Default credentials were sent to every server the client
+  talked to, including the target of a cross-origin redirect; pass them with each
+  request instead. Other defaults, including client certificates, are still allowed.
+- ``headers`` in `.AsyncHTTPClient` ``defaults`` is now applied: the default headers
+  are sent with every request, merged with the request's own headers, and a header set
+  on the request itself takes precedence (case-insensitively). Previously default
+  headers were silently ignored, since every request has its own headers object.
+  Default headers go to every server the client talks to, so be careful with
+  credentials in them.
 - ``simple_httpclient`` no longer sends a TLS client certificate after a redirect to
   another origin, as it already did not send ``Authorization``, ``Cookie``,
   ``auth_username``, or ``auth_password``. As for those, the scheme and host-and-port of
