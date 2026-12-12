@@ -1290,10 +1290,6 @@ def parse_response_start_line(line: str) -> ResponseStartLine:
 # websocket extension negotiations, and to support non-ascii values in
 # RFC 2231/5987 format.
 #
-# _parseparam has been further modified with the logic from
-# https://github.com/python/cpython/pull/136072/files
-# to avoid quadratic behavior when parsing semicolons in quoted strings.
-#
 # TODO: See if we can switch to email.message.Message for this functionality.
 # This is the suggested replacement for the cgi.py module now that cgi has
 # been removed from recent versions of Python.  We need to verify that
@@ -1301,22 +1297,19 @@ def parse_response_start_line(line: str) -> ResponseStartLine:
 # RFCs for multipart/form-data) before making this change.
 
 
+# Match up to the next unquoted semicolon. Within quotes, a backslash
+# consumes the next character. The closing quote is optional for malformed input.
+# Possessive repeats keep the match from storing backtracking state.
+_HEADER_PARAM_RE = re.compile(r'[^";]*(?:"[^"\\]*(?:\\.[^"\\]*)*+"?[^";]*)*+', re.S)
+
+
 def _parseparam(s: str) -> Generator[str]:
     start = 0
-    while s.find(";", start) == start:
-        start += 1
-        end = s.find(";", start)
-        ind, diff = start, 0
-        while end > 0:
-            diff += s.count('"', ind, end) - s.count('\\"', ind, end)
-            if diff % 2 == 0:
-                break
-            end, ind = ind, s.find(";", end + 1)
-        if end < 0:
-            end = len(s)
-        f = s[start:end]
-        yield f.strip()
-        start = end
+    while s.startswith(";", start):
+        match = _HEADER_PARAM_RE.match(s, start + 1)
+        assert match is not None
+        yield match[0].strip()
+        start = match.end()
 
 
 def _parse_header(line: str) -> tuple[str, dict[str, str | None]]:
