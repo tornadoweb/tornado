@@ -59,6 +59,49 @@ class BasicRouterTestCase(AsyncHTTPTestCase):
         self.assertEqual(response.body, b"OK")
 
 
+class MixedGroupsHandler(RequestHandler):
+    def get(self, first, second=None, *, named=None):
+        self.finish(
+            "%s|%s|%s"
+            % (
+                first,
+                second if second is not None else "-",
+                named if named is not None else "-",
+            )
+        )
+
+
+class MixedGroupsTestCase(AsyncHTTPTestCase):
+    def get_app(self):
+        return Application(
+            [
+                (r"/mixed/([^/]+)/(?P<named>[^/]+)", MixedGroupsHandler),
+                (r"/two/([^/]+)/([^/]+)/(?P<named>[^/]+)", MixedGroupsHandler),
+                (r"/named/(?P<named>[^/]+)", MixedGroupsHandler, {}, "named_only"),
+                (r"/plain/([^/]+)", MixedGroupsHandler, {}, "plain_only"),
+            ]
+        )
+
+    def test_mixed_groups(self):
+        response = self.fetch("/mixed/alpha/beta")
+        self.assertEqual(response.body, b"alpha|-|beta")
+
+    def test_two_unnamed_then_named(self):
+        response = self.fetch("/two/alpha/beta/gamma")
+        self.assertEqual(response.body, b"alpha|beta|gamma")
+
+    def test_reverse_mixed_groups(self):
+        app = self.get_app()
+        self.assertEqual(app.reverse_url("named_only", "x"), "/named/x")
+        self.assertEqual(app.reverse_url("plain_only", "x"), "/plain/x")
+        matcher = PathMatches(r"/mixed/([^/]+)/(?P<named>[^/]+)")
+        self.assertEqual(matcher.reverse("alpha", "beta"), "/mixed/alpha/beta")
+
+    def test_unnamed_after_named_rejected(self):
+        with self.assertRaises(AssertionError):
+            PathMatches(r"/bad/(?P<named>[^/]+)/([^/]+)")
+
+
 resources: dict[str, bytes] = {}
 
 
