@@ -3149,7 +3149,11 @@ class StaticFileHandler(RequestHandler):
     @classmethod
     def reset(cls) -> None:
         with cls._lock:
-            cls._static_hashes = {}
+            # Clear the cache in place: subclasses share the base class
+            # dict until they rebind it, so rebinding here would leave
+            # stale hashes visible through the base class and other
+            # subclasses.
+            cls._static_hashes.clear()
 
     def head(self, path: str) -> Awaitable[None]:
         return self.get(path, include_body=False)
