@@ -573,12 +573,13 @@ class PathMatches(Matcher):
         self._unnamed_indices = [
             i for i in range(1, self.regex.groups + 1) if i not in named_indices
         ]
-        assert not named_indices or all(
+        if named_indices and not all(
             i < min(named_indices) for i in self._unnamed_indices
-        ), (
-            "unnamed groups in url regexes must come before named "
-            "groups: %r" % self.regex.pattern
-        )
+        ):
+            raise ValueError(
+                "unnamed groups in url regexes must come before named "
+                "groups: %r" % self.regex.pattern
+            )
 
         self._path, self._group_count = self._find_groups()
 
