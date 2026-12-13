@@ -565,9 +565,19 @@ class PathMatches(Matcher):
         else:
             self.regex = path_pattern
 
-        assert len(self.regex.groupindex) in (0, self.regex.groups), (
-            "groups in url regexes must either be all named or all "
-            "positional: %r" % self.regex.pattern
+        # Named and unnamed groups may be mixed only when all of the
+        # unnamed groups come first: handlers are called with positional
+        # arguments before keyword arguments, so an unnamed group after
+        # a named one could not be passed positionally.
+        named_indices = set(self.regex.groupindex.values())
+        self._unnamed_indices = [
+            i for i in range(1, self.regex.groups + 1) if i not in named_indices
+        ]
+        assert not named_indices or all(
+            i < min(named_indices) for i in self._unnamed_indices
+        ), (
+            "unnamed groups in url regexes must come before named "
+            "groups: %r" % self.regex.pattern
         )
 
         self._path, self._group_count = self._find_groups()
@@ -579,19 +589,14 @@ class PathMatches(Matcher):
         if not self.regex.groups:
             return {}
 
-        path_args: list[bytes] = []
-        path_kwargs: dict[str, bytes] = {}
-
-        # Pass matched groups to the handler.  Since
-        # match.groups() includes both named and
-        # unnamed groups, we want to use either groups
-        # or groupdict but not both.
-        if self.regex.groupindex:
-            path_kwargs = {
-                str(k): _unquote_or_none(v) for (k, v) in match.groupdict().items()
-            }
-        else:
-            path_args = [_unquote_or_none(s) for s in match.groups()]
+        # Pass matched groups to the handler: unnamed groups by
+        # position, named groups by keyword. When both are present,
+        # the unnamed groups all come first (enforced in __init__).
+        groups = match.groups()
+        path_args = [_unquote_or_none(groups[i - 1]) for i in self._unnamed_indices]
+        path_kwargs = {
+            str(k): _unquote_or_none(v) for (k, v) in match.groupdict().items()
+        }
 
         return dict(path_args=path_args, path_kwargs=path_kwargs)
 
@@ -671,7 +676,8 @@ class URLSpec(Rule):
           groups in the regex will be passed in to the handler's
           get/post/etc methods as arguments (by keyword if named, by
           position if unnamed. Named and unnamed capturing groups
-          may not be mixed in the same rule).
+          may be mixed in the same rule only if all of the unnamed
+          groups come before the named groups).
 
         * ``handler``: `~.web.RequestHandler` subclass to be invoked.
 
