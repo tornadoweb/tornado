@@ -98,7 +98,7 @@ class MixedGroupsTestCase(AsyncHTTPTestCase):
         self.assertEqual(matcher.reverse("alpha", "beta"), "/mixed/alpha/beta")
 
     def test_unnamed_after_named_rejected(self):
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(ValueError):
             PathMatches(r"/bad/(?P<named>[^/]+)/([^/]+)")
 
 
