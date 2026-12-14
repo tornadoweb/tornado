@@ -29,6 +29,7 @@ from typing import Any
 
 from tornado.concurrent import dummy_executor, run_on_executor
 from tornado.ioloop import IOLoop
+from tornado.log import gen_log
 from tornado.util import Configurable, errno_from_exception
 
 
@@ -256,6 +257,13 @@ if hasattr(socket, "AF_UNIX"):
         return sock
 
 
+# Errors from accept() that mean we are out of resources (rather than that
+# something is wrong with this connection or the listening socket). The
+# list and the delay match asyncio's selector_events.
+_ACCEPT_RESOURCE_ERRORS = (errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM)
+_ACCEPT_RETRY_DELAY = 1.0
+
+
 def add_accept_handler(
     sock: socket.socket, callback: Callable[[socket.socket, Any], None]
 ) -> Callable[[], None]:
@@ -275,9 +283,21 @@ def add_accept_handler(
 
     .. versionchanged:: 5.0
        A callable is returned (``None`` was returned before).
+
+    .. versionchanged:: 6.7
+       If ``accept()`` fails because the process (or system) is out of file
+       descriptors or memory, the error is logged and accepting pauses for
+       one second, as in `asyncio`. Previously the error was raised from
+       the handler on every iteration of the event loop.
     """
     io_loop = IOLoop.current()
     removed = [False]
+    paused: list[object | None] = [None]
+
+    def resume() -> None:
+        paused[0] = None
+        if not removed[0]:
+            io_loop.add_handler(sock, accept_handler, IOLoop.READ)
 
     def accept_handler(fd: socket.socket, events: int) -> None:
         # More connections may come in while we're handling callbacks;
@@ -306,9 +326,29 @@ def add_accept_handler(
                 # but it was closed while still in the accept queue.
                 # (observed on FreeBSD).
                 continue
+            except OSError as e:
+                if errno_from_exception(e) not in _ACCEPT_RESOURCE_ERRORS:
+                    raise
+                # Out of file descriptors (or memory). The listening socket
+                # stays readable, so if we returned with the handler still
+                # registered the event loop would call us again at once,
+                # spinning a core and logging this error in a tight loop.
+                # Stop accepting for a while instead, as asyncio does.
+                gen_log.error(
+                    "Error accepting connection on %r; pausing for %s seconds",
+                    sock,
+                    _ACCEPT_RETRY_DELAY,
+                    exc_info=True,
+                )
+                io_loop.remove_handler(sock)
+                paused[0] = io_loop.call_later(_ACCEPT_RETRY_DELAY, resume)
+                return
             callback(connection, address)
 
     def remove_handler() -> None:
+        if paused[0] is not None:
+            io_loop.remove_timeout(paused[0])
+            paused[0] = None
         io_loop.remove_handler(sock)
         removed[0] = True
 

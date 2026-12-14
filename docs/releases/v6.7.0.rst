@@ -348,6 +348,11 @@ Type annotation changes
   ``SSLContext`` methods added in Python 3.15, and raise `ValueError` on older versions. See
   `.ssl_options_to_context` and the new :ref:`tls-configuration` section of the user's
   guide, which also covers post-quantum key exchange and certificate rotation.
+- When a server runs out of file descriptors, `.add_accept_handler` now logs the error and
+  stops accepting connections for one second, as `asyncio` does. Previously the listening
+  socket stayed ready, so the event loop called the handler again immediately, using a
+  full CPU core and logging a traceback thousands of times per second until descriptors
+  were freed.
 
 `tornado.platform.asyncio`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
