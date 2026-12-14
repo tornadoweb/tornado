@@ -6,8 +6,12 @@ import sys
 import time
 import typing
 import unittest
+import unittest.mock
 from subprocess import Popen
 
+import tornado.netutil
+from tornado import gen
+from tornado.log import gen_log
 from tornado.netutil import (
     BlockingResolver,
     OverrideResolver,
@@ -15,6 +19,7 @@ from tornado.netutil import (
     _client_ssl_defaults,
     _client_ssl_noverify,
     _server_ssl_defaults,
+    add_accept_handler,
     bind_sockets,
     is_valid_ip,
     ssl_options_to_context,
@@ -26,7 +31,7 @@ from tornado.test.util import (
     ignore_deprecation,
     skipIfNoNetwork,
 )
-from tornado.testing import bind_unused_port, gen_test
+from tornado.testing import ExpectLog, bind_unused_port, gen_test
 
 try:
     import pycares  # type: ignore
@@ -260,3 +265,81 @@ class SSLContextDefaultsTest(TestCase):
         for name, ctx in contexts.items():
             with self.subTest(name):
                 self.assertTrue(ctx.options & ssl.OP_NO_COMPRESSION)
+
+
+class _ResourceErrorSocket(socket.socket):
+    """A listening socket whose first ``fail`` accept() calls raise EMFILE."""
+
+    fail = 0
+    attempts = 0
+
+    def accept(self) -> tuple[socket.socket, typing.Any]:
+        self.attempts += 1
+        if self.fail > 0:
+            self.fail -= 1
+            raise OSError(errno.EMFILE, "Too many open files")
+        return super().accept()
+
+
+class AcceptHandlerTest(AsyncTestCase):
+    def setUp(self):
+        super().setUp()
+        self.listener = _ResourceErrorSocket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.setblocking(False)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(128)
+        self.port = self.listener.getsockname()[1]
+        self.accepted: list[socket.socket] = []
+        self.clients: list[socket.socket] = []
+        patcher = unittest.mock.patch.object(
+            tornado.netutil, "_ACCEPT_RETRY_DELAY", 0.2
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        for s in self.accepted + self.clients + [self.listener]:
+            s.close()
+        super().tearDown()
+
+    def connect(self):
+        client = socket.create_connection(("127.0.0.1", self.port))
+        self.clients.append(client)
+
+    @gen_test
+    async def test_accept_works(self):
+        add_accept_handler(self.listener, lambda c, a: self.accepted.append(c))
+        self.connect()
+        self.connect()
+        while len(self.accepted) < 2:
+            await gen.sleep(0.01)
+
+    @gen_test
+    async def test_out_of_fds_pauses(self):
+        # When accept() fails with EMFILE the listening socket stays readable.
+        # The handler must not be called again in a tight loop (each call
+        # logging the error); it pauses, then accepts the waiting connection.
+        self.listener.fail = 1
+        add_accept_handler(self.listener, lambda c, a: self.accepted.append(c))
+        with ExpectLog(gen_log, "Error accepting connection", required=True):
+            self.connect()
+            start = self.io_loop.time()
+            while not self.accepted:
+                await gen.sleep(0.01)
+        self.assertGreaterEqual(self.io_loop.time() - start, 0.15)
+        # One failed call and one successful one; a spinning handler would
+        # have made thousands of attempts during the pause.
+        self.assertLessEqual(self.listener.attempts, 4)
+
+    @gen_test
+    async def test_remove_while_paused(self):
+        self.listener.fail = 1
+        remove = add_accept_handler(self.listener, lambda c, a: self.accepted.append(c))
+        with ExpectLog(gen_log, "Error accepting connection", required=True):
+            self.connect()
+            while self.listener.attempts == 0:
+                await gen.sleep(0.01)
+        remove()
+        await gen.sleep(0.4)
+        self.assertEqual(self.accepted, [])
+        self.assertEqual(self.listener.attempts, 1)
