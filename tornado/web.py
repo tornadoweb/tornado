@@ -2437,7 +2437,8 @@ class Application(ReversibleRouter):
        Integration with the new `tornado.routing` module.
 
     .. deprecated:: 6.7
-       The ``xsrf_cookies`` setting is deprecated and emits a `DeprecationWarning`.
+       The ``xsrf_cookies`` setting is deprecated and emits a `DeprecationWarning`,
+       unless ``cross_origin_protection`` is turned off.
        ``cross_origin_protection``, which is on by default, protects against XSRF
        without changes to forms or JavaScript. See :ref:`xsrf-cookies`.
 
@@ -2458,7 +2459,11 @@ class Application(ReversibleRouter):
             self.transforms = transforms
         self.default_host = default_host
         self.settings = settings
-        if settings.get("xsrf_cookies"):
+        # An application that turns off cross_origin_protection still relies on
+        # xsrf_cookies, so the warning (which says to drop it) is skipped there.
+        if settings.get("xsrf_cookies") and settings.get(
+            "cross_origin_protection", True
+        ):
             warnings.warn(
                 "The xsrf_cookies setting is deprecated. cross_origin_protection, "
                 "which is on by default, protects against XSRF without it.",

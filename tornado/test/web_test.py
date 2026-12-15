@@ -5235,6 +5235,12 @@ class ApplicationTest(AsyncTestCase):
             warnings.simplefilter("error", DeprecationWarning)
             Application([], xsrf_cookies=False)
             Application([])
+            # Nor when cross_origin_protection is off: xsrf_cookies is then
+            # the only XSRF protection, so telling the app to drop it is wrong.
+            Application([], xsrf_cookies=True, cross_origin_protection=False)
+        # Explicitly enabling cross_origin_protection still warns.
+        with self.assertWarnsRegex(DeprecationWarning, "xsrf_cookies"):
+            Application([], xsrf_cookies=True, cross_origin_protection=True)
 
 
 class URLSpecReverseTest(TestCase):

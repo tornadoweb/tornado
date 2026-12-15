@@ -381,8 +381,10 @@ available in Tornado before version 6.6.
 
 To use cookie-based XSRF protection, set the application setting ``xsrf_cookies`` to
 ``True``, and modify your application as described below. The ``xsrf_cookies`` setting
-is deprecated since Tornado 6.7 and emits a `DeprecationWarning`. It may be removed in
-future versions (Tornado 7.0 at the earliest).
+is deprecated since Tornado 6.7 and emits a `DeprecationWarning`, except in
+applications that turn off ``cross_origin_protection`` (for which ``xsrf_cookies`` is
+the only XSRF protection left). It may be removed in future versions (Tornado 7.0 at
+the earliest).
 
 .. testcode::
 
