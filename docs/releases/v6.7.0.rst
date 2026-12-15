@@ -187,7 +187,15 @@ Deprecation notices
   against XSRF without changes to forms or JavaScript; see :ref:`xsrf-cookies` for how the
   two interact. ``xsrf_cookies`` still works and will not be removed before Tornado 7.0.
   There is no warning when ``cross_origin_protection=False``, since ``xsrf_cookies`` is
-  then the application's only XSRF protection. The demos no longer use it.
+  then the application's only XSRF protection. The demos no longer use it. Libraries
+  that support older versions of Tornado can keep the old behavior there and use the new
+  default on 6.7 and later::
+
+      if tornado.version_info < (6, 7):
+          settings["xsrf_cookies"] = True
+
+  Calls to `.RequestHandler.check_xsrf_cookie`, `.RequestHandler.xsrf_token`, and
+  `.RequestHandler.xsrf_form_html` do not depend on the setting and keep working without it.
 - `.BaseIOStream.read_until_close` is deprecated. Use `.BaseIOStream.read_bytes` with
   ``partial=True`` in a loop for finer flow control and clearer error reporting.
 - Version 1 of the signed value format (``version=1`` in `.RequestHandler.set_signed_cookie`,
