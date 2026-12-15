@@ -1031,13 +1031,88 @@ Transfer-Encoding: chunked
             dict(auth_username="me"),
             dict(auth_password="secret"),
             dict(auth_username="me", auth_password="secret"),
-            dict(headers={"Authorization": "secret"}),
             dict(body=b"data"),
             dict(body_producer=lambda write: write(b"data")),
         ]:
             with self.subTest(defaults=defaults):
                 with self.assertRaises(ValueError):
                     self.http_client.__class__(force_instance=True, defaults=defaults)
+
+    @gen_test
+    def test_configure_defaults_headers(self):
+        # Default headers are sent with every request, and a header set
+        # on the request itself wins over the default (case-insensitively).
+        default_headers = {"X-Default": "default", "X-Other": "other"}
+        client = self.http_client.__class__(
+            force_instance=True, defaults=dict(headers=default_headers)
+        )
+        try:
+            # Changing the caller's dict after construction has no effect.
+            default_headers["X-Default"] = "changed"
+            default_headers["X-Added-Later"] = "nope"
+            response = yield client.fetch(self.get_url("/echo_headers"))
+            echoed = json_decode(response.body)
+            self.assertEqual(echoed["X-Default"], "default")
+            self.assertEqual(echoed["X-Other"], "other")
+            self.assertNotIn("X-Added-Later", echoed)
+
+            request_headers = {"x-default": "per-request"}
+            response = yield client.fetch(
+                self.get_url("/echo_headers"), headers=request_headers
+            )
+            echoed = json_decode(response.body)
+            self.assertEqual(echoed["X-Default"], "per-request")
+            self.assertEqual(echoed["X-Other"], "other")
+            # Neither the caller's headers nor the defaults were modified,
+            # so the next request gets the default value again.
+            self.assertEqual(request_headers, {"x-default": "per-request"})
+            response = yield client.fetch(
+                HTTPRequest(self.get_url("/echo_headers"), headers={"X-Default": "r"})
+            )
+            self.assertEqual(json_decode(response.body)["X-Default"], "r")
+            response = yield client.fetch(self.get_url("/echo_headers"))
+            self.assertEqual(json_decode(response.body)["X-Default"], "default")
+        finally:
+            client.close()
+
+    @gen_test
+    def test_configure_defaults_headers_multivalue(self):
+        # All values of a multi-valued default header are sent, unless
+        # the request sets that header itself.
+        default_headers = HTTPHeaders()
+        default_headers.add("X-Multi", "one")
+        default_headers.add("X-Multi", "two")
+        client = self.http_client.__class__(
+            force_instance=True, defaults=dict(headers=default_headers)
+        )
+        try:
+            # The client's copy is independent of the caller's object.
+            default_headers.add("X-Multi", "three")
+            response = yield client.fetch(self.get_url("/echo_headers"))
+            self.assertEqual(
+                response.request.headers.get_list("X-Multi"), ["one", "two"]
+            )
+            response = yield client.fetch(
+                self.get_url("/echo_headers"), headers={"x-multi": "mine"}
+            )
+            self.assertEqual(response.request.headers.get_list("X-Multi"), ["mine"])
+        finally:
+            client.close()
+
+    def test_configure_defaults_headers_invalid(self):
+        with self.assertRaises(TypeError):
+            self.http_client.__class__(
+                force_instance=True, defaults=dict(headers="X-Test: 1")
+            )
+        with self.assertRaises(ValueError):
+            self.http_client.__class__(
+                force_instance=True, defaults=dict(headers={"Bad Header": "1"})
+            )
+        # headers=None is allowed and means no default headers.
+        client = self.http_client.__class__(
+            force_instance=True, defaults=dict(headers=None)
+        )
+        client.close()
 
     @gen_test
     def test_fetch_does_not_modify_request(self):

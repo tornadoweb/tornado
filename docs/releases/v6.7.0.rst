@@ -92,13 +92,18 @@ Backwards-incompatible changes
 - A ``multipart/form-data`` request whose ``Content-Type`` has more than one ``boundary``
   parameter is now rejected with a 400 error instead of using the first one.
 - `.AsyncHTTPClient` now raises `ValueError` if ``auth_username``, ``auth_password``,
-  ``headers``, ``body``, or ``body_producer`` is set in its ``defaults``. Default headers
-  were never applied (every request has its own headers object, so the default was silently
-  ignored), default credentials were sent to every server the client talked to, including
-  the target of a cross-origin redirect, and a default body was sent again after a redirect
-  that changes the method to ``GET`` (which the 6.6.2 fix for a request's own
-  ``body_producer`` did not cover). Pass credentials, headers, and bodies with each request
-  instead. Other defaults, including client certificates, are still allowed.
+  ``body``, or ``body_producer`` is set in its ``defaults``. Default credentials were
+  sent to every server the client talked to, including the target of a cross-origin
+  redirect, and a default body was sent again after a redirect that changes the method
+  to ``GET`` (which the 6.6.2 fix for a request's own ``body_producer`` did not cover).
+  Pass credentials and bodies with each request instead. Other defaults, including
+  client certificates, are still allowed.
+- ``headers`` in `.AsyncHTTPClient` ``defaults`` is now applied: the default headers
+  are sent with every request, merged with the request's own headers, and a header set
+  on the request itself takes precedence (case-insensitively). Previously default
+  headers were silently ignored, since every request has its own headers object.
+  Default headers go to every server the client talks to, so be careful with
+  credentials in them.
 - ``simple_httpclient`` no longer sends a TLS client certificate after a redirect to
   another origin, as it already did not send ``Authorization``, ``Cookie``,
   ``auth_username``, or ``auth_password``. As for those, the scheme and host-and-port of
