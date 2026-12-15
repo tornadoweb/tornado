@@ -838,6 +838,16 @@ class _PerMessageDeflateDecompressor:
         return result
 
 
+# Status codes that may appear in a close frame, from RFC 6455 section
+# 7.4.1 and the IANA WebSocket Close Code Number Registry (1012-1014).
+# Codes 3000-4999 are also valid (section 7.4.2); they are checked as a
+# range instead of being listed here. Reserved codes such as 1004,
+# 1005, 1006, and 1015 must not be sent in a close frame.
+_VALID_CLOSE_CODES = frozenset(
+    {1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014}
+)
+
+
 class WebSocketProtocol13(WebSocketProtocol):
     """Implementation of the WebSocket protocol from RFC 6455.
 
@@ -1345,10 +1355,35 @@ class WebSocketProtocol13(WebSocketProtocol):
         elif opcode == 0x8:
             # Close
             self.client_terminated = True
+            if len(data) == 1:
+                # A close frame body is either empty or begins with a
+                # two-byte status code (RFC 6455 section 5.5.1).
+                self.close(1002, "invalid close frame")
+                self._abort()
+                return None
             if len(data) >= 2:
-                self.close_code = struct.unpack(">H", data[:2])[0]
+                code = struct.unpack(">H", data[:2])[0]
+                if code not in _VALID_CLOSE_CODES and not 3000 <= code <= 4999:
+                    # Codes such as 1005 and 1006 are reserved and must
+                    # not be sent in a close frame (RFC 6455 section
+                    # 7.4.1), so they cannot be echoed back to the peer.
+                    self.close(1002, "invalid close code")
+                    self._abort()
+                    return None
+                self.close_code = code
             if len(data) > 2:
-                self.close_reason = to_unicode(data[2:])
+                try:
+                    reason = to_unicode(data[2:])
+                except UnicodeDecodeError:
+                    # The close reason must be valid UTF-8 (RFC 6455
+                    # section 5.5.1). The close code is cleared so the
+                    # handler sees an abnormal closure, not the peer's
+                    # code from a malformed frame.
+                    self.close_code = None
+                    self.close(1007, "invalid close reason")
+                    self._abort()
+                    return None
+                self.close_reason = reason
             # Echo the received close code, if any (RFC 6455 section 5.5.1).
             self.close(self.close_code)
         elif opcode == 0x9:
