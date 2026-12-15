@@ -470,6 +470,9 @@ Type annotation changes
     ``None``, instead of causing an error.
   - A request path containing a null byte (such as ``/static/foo%00``) is now a 404 instead
     of a 500 with a logged traceback (a regression in 6.5.9).
+  - ``StaticFileHandler.reset()`` now clears the shared hash cache in place. Previously,
+    calling ``reset()`` on a subclass left stale hashes visible through the base class
+    and other subclasses, so changed files could keep their old versioned URLs.
 
 `tornado.websocket`
 ~~~~~~~~~~~~~~~~~~~

@@ -2116,6 +2116,28 @@ class StaticFileVersionPathTest(TestCase):
                     else:
                         self.assertIsNone(version)
 
+    def test_reset_on_subclass_clears_shared_cache(self):
+        # Subclasses share the base class hash cache, so resetting a
+        # subclass must also clear the hashes seen through the base
+        # class and other subclasses.
+        class SubHandler(StaticFileHandler):
+            pass
+
+        class OtherHandler(StaticFileHandler):
+            pass
+
+        version = self.get_version("inside.txt", SubHandler)
+        self.assertEqual(version, hashlib.sha512(b"inside").hexdigest())
+
+        with open(os.path.join(self.root, "inside.txt"), "w", encoding="utf-8") as f:
+            f.write("changed")
+
+        SubHandler.reset()
+        new_version = hashlib.sha512(b"changed").hexdigest()
+        self.assertEqual(self.get_version("inside.txt", StaticFileHandler), new_version)
+        self.assertEqual(self.get_version("inside.txt", OtherHandler), new_version)
+        self.assertEqual(self.get_version("inside.txt", SubHandler), new_version)
+
     def test_max_size(self):
         class SmallStaticFileHandler(StaticFileHandler):
             MAX_VERSION_CONTENT_SIZE = len(b"inside")
