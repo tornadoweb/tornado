@@ -162,6 +162,32 @@ class LeakTest(TestCase):
         # dangling entry in the map (but only one).
         self.assertEqual(new_count, 1)
 
+    def test_close_after_asyncio_run(self):
+        # IOLoop.close() must not raise KeyError when the underlying
+        # asyncio loop was already closed from the asyncio side and
+        # another IOLoop creation has since swept the
+        # _ioloop_for_asyncio entry for it (as happens when
+        # asyncio.run() is followed by more loop creation, e.g. in a
+        # test suite that runs coroutines in threads).
+
+        async def inner():
+            return IOLoop.current()
+
+        tornado_loop = asyncio.run(inner())
+        # Creating a second IOLoop sweeps the mapping and removes the
+        # entry for the now-closed first loop.
+        loop2 = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop2)
+        try:
+            IOLoop.current()
+        finally:
+            loop2.close()
+            asyncio.set_event_loop(None)
+        self.assertNotIn(tornado_loop.asyncio_loop, IOLoop._ioloop_for_asyncio)
+        tornado_loop.close(all_fds=True)
+        # Closing twice is also safe.
+        tornado_loop.close(all_fds=True)
+
 
 class SelectorThreadLeakTest(TestCase):
     # These tests are only relevant on windows, but they should pass anywhere.
