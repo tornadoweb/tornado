@@ -4,6 +4,7 @@ import datetime
 import functools
 import gc
 import socket
+import struct
 import traceback
 import typing
 import unittest
@@ -552,6 +553,14 @@ class WebSocketTest(WebSocketBaseTestCase):
         code, reason = yield self.close_future
         self.assertEqual(code, 1001)
         self.assertEqual(reason, "goodbye")
+
+    @gen_test
+    def test_close_reason_invalid_utf8(self):
+        ws = yield self.ws_connect("/echo")
+        ws.protocol._write_frame(True, 0x8, struct.pack(">H", 1000) + b"\xff\xfe")
+        response = yield ws.read_message()
+        self.assertIsNone(response)
+        self.assertEqual(ws.close_code, 1007)
 
     @gen_test
     def test_write_after_close(self):
