@@ -30,6 +30,7 @@ from tornado.test.util import (
     abstract_base_test,
     ignore_deprecation,
     skipIfNoNetwork,
+    skipIfNoSubprocess,
 )
 from tornado.testing import ExpectLog, bind_unused_port, gen_test
 
@@ -150,6 +151,7 @@ class ThreadedResolverErrorTest(_ResolverErrorTestMixin):
 
 @skipIfNoNetwork
 @unittest.skipIf(sys.platform == "win32", "preexec_fn not available on win32")
+@skipIfNoSubprocess
 class ThreadedResolverImportTest(TestCase):
     def test_import(self):
         TIMEOUT = 5
