@@ -176,12 +176,12 @@ class WSGIContainerDummyExecutorTest(WSGIAppMixin, AsyncHTTPTestCase):
         self.assertEqual(response.code, 500)
 
     def test_no_content_with_non_zero_length_is_an_error(self):
-        with ExpectLog(gen_log, "Exception in write_headers"):
+        with ExpectLog(app_log, "Exception in WSGIContainer"):
             response = self.fetch("/no_content_with_length")
         self.assertEqual(response.code, 500)
 
     def test_no_content_with_transfer_encoding_is_an_error(self):
-        with ExpectLog(gen_log, "Exception in write_headers"):
+        with ExpectLog(app_log, "Exception in WSGIContainer"):
             response = self.fetch("/no_content_with_transfer_encoding")
         self.assertEqual(response.code, 500)
 
