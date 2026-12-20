@@ -270,6 +270,29 @@ class MultipartFormDataTest(TestCase):
                 with self.assertRaisesRegex(HTTPInputError, "multiple"):
                     parse_body_arguments(content_type, data, args, files)
 
+    def test_boundary_parameter_whitespace_and_quoting(self):
+        # Whitespace around the "=" is accepted by other parsers (e.g.
+        # the stdlib email package), and a semicolon inside a quoted
+        # parameter value must not be mistaken for a parameter
+        # separator (here, a second boundary).
+        data = (
+            b"--AaB03x\r\n"
+            b'Content-Disposition: form-data; name="Name"\r\n'
+            b"\r\nValue\r\n--AaB03x--\r\n"
+        )
+        for content_type in (
+            "multipart/form-data; boundary = AaB03x",
+            "multipart/form-data; boundary= AaB03x ",
+            "multipart/form-data; boundary =\tAaB03x",
+            'multipart/form-data; foo="x; boundary=EVIL"; boundary=AaB03x',
+            'multipart/form-data; boundary="AaB03x" ',
+        ):
+            with self.subTest(content_type=content_type):
+                args, files = form_data_args()
+                parse_body_arguments(content_type, data, args, files)
+                self.assertEqual(args, {"Name": [b"Value"]})
+                self.assertEqual(files, {})
+
     def test_boundary_value_is_case_sensitive(self):
         data = (
             b"--AaB03x\r\n"
