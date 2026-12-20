@@ -731,6 +731,11 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
         # whitespace at the start should be preserved to allow multi-line headers
         header_line = header_line.rstrip()
         if header_line.startswith("HTTP/"):
+            # Check the block we are about to discard: libcurl accepts lines
+            # like "HTTP/x: y" in the middle of a block, after it has already
+            # seen that block's Content-Encoding.
+            if not self._check_encodings(headers, decompress_encodings, info):
+                return 0
             headers.clear()
             try:
                 _version, _code, reason = httputil.parse_response_start_line(
@@ -740,21 +745,36 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
             except httputil.HTTPInputError:
                 return None
         if not header_line:
+            # The blank line ends a header block, and libcurl delivers it
+            # before any of that response's body. Check the encodings here,
+            # once per block: checking after every line made the cost
+            # proportional to (header lines x Content-Encoding length).
+            if not self._check_encodings(headers, decompress_encodings, info):
+                # Returning anything but the length of the line (or None)
+                # makes libcurl fail the transfer.
+                return 0
             return None
         headers.parse_line(header_line)
+        return None
+
+    @staticmethod
+    def _check_encodings(
+        headers: httputil.HTTPHeaders,
+        decompress_encodings: frozenset[str],
+        info: dict[str, Any],
+    ) -> bool:
         if decompress_encodings and "Content-Encoding" in headers:
             # Once decoding is enabled at all, libcurl decodes whichever
             # encoding the response names, whether or not we asked for it.
             # Refuse the response before any of its body reaches a decoder
             # we did not choose to expose.
+            allowed = decompress_encodings | {"", "identity"}
             for encoding in headers["Content-Encoding"].split(","):
                 encoding = encoding.strip().lower()
-                if encoding not in decompress_encodings | {"", "identity"}:
+                if encoding not in allowed:
                     info["unexpected_encoding"] = encoding
-                    # Returning anything but the length of the line (or
-                    # None) makes libcurl fail the transfer.
-                    return 0
-        return None
+                    return False
+        return True
 
     def _curl_debug(self, debug_type: int, debug_msg: bytes) -> None:
         debug_types = ("I", "<", ">", "<", ">")

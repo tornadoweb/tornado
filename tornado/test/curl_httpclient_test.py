@@ -8,8 +8,10 @@
 # an instance of CurlAsyncHTTPClient. Tests that do not do this will actually be run
 # with the default HTTP client instead, which is sometimes overridden to be a different
 # implementation.
+import asyncio
 from contextlib import contextmanager
 import gc
+import gzip
 from hashlib import md5
 import os
 import ssl
@@ -21,16 +23,18 @@ from tornado import gen
 from tornado.escape import utf8
 from tornado.httpclient import HTTPError
 from tornado.log import app_log
-from tornado.netutil import ssl_options_to_context
+from tornado.iostream import IOStream, StreamClosedError
+from tornado.netutil import add_accept_handler, ssl_options_to_context
 from tornado.test import httpclient_test
 from tornado.test.util import (
     AsyncHTTPSTestCase,
     AsyncHTTPTestCase,
     AsyncTestCase,
+    assert_linear_scaling,
     curl_uses_schannel,
     skipNotCPython,
 )
-from tornado.testing import ExpectLog
+from tornado.testing import ExpectLog, bind_unused_port, gen_test
 from tornado.web import Application, RequestHandler
 
 try:
@@ -559,3 +563,217 @@ class CurlStreamingBufferTest(AsyncTestCase):
         self.assertFalse(buf.paused)
         # A failed unpause is not worth a socket_action.
         self.assertEqual(self.timeouts_requested, [])
+
+
+def _raw_response(headers: bytes, body: bytes = b"ok", status: bytes = b"200 OK"):
+    return (
+        b"HTTP/1.1 "
+        + status
+        + b"\r\nContent-Length: %d\r\nConnection: close\r\n" % len(body)
+        + headers
+        + b"\r\n"
+        + body
+    )
+
+
+@unittest.skipIf(pycurl is None, "pycurl module not present")
+class CurlContentEncodingCheckTest(AsyncTestCase):
+    # The check in _curl_header_callback that refuses a Content-Encoding the
+    # caller did not enable. These responses can't be produced by a Tornado
+    # server, so they come from a raw socket.
+
+    def setUp(self):
+        super().setUp()
+        self.responses: dict[str, bytes] = {}
+        sock, self.port = bind_unused_port()
+        self.stop_accepting = add_accept_handler(sock, self.accept)
+        self.sock = sock
+        self.client = create_client()
+
+    def tearDown(self):
+        self.client.close()
+        self.stop_accepting()
+        self.sock.close()
+        super().tearDown()
+
+    def accept(self, conn, addr):
+        self.io_loop.add_future(
+            asyncio.ensure_future(self.serve(IOStream(conn))), lambda f: f.result()
+        )
+
+    async def serve(self, stream):
+        try:
+            request = await stream.read_until(b"\r\n\r\n", max_bytes=65536)
+            path = request.split(b" ")[1].decode()
+            await stream.write(self.responses[path])
+        except StreamClosedError:
+            pass
+        finally:
+            stream.close()
+
+    async def fetch(self, path, **kwargs):
+        return await self.client.fetch(
+            "http://127.0.0.1:%d%s" % (self.port, path), raise_error=False, **kwargs
+        )
+
+    async def assert_refused(self, path, encoding, **kwargs):
+        chunks: list[bytes] = []
+        with self.assertRaises(HTTPError) as cm:
+            await self.fetch(path, streaming_callback=chunks.append, **kwargs)
+        self.assertIn("Content-Encoding %r not enabled" % encoding, str(cm.exception))
+        # The response is refused before any of its body is delivered.
+        self.assertEqual(chunks, [])
+
+    @gen_test
+    async def test_gzip_decoded(self):
+        self.responses["/"] = _raw_response(
+            b"Content-Encoding: gzip\r\n", gzip.compress(b"hello")
+        )
+        response = await self.fetch("/")
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.body, b"hello")
+
+    @gen_test
+    async def test_identity_and_empty_accepted(self):
+        self.responses["/"] = _raw_response(
+            b"Content-Encoding: , IDENTITY ,,\r\nContent-Encoding: identity\r\n"
+        )
+        response = await self.fetch("/", decompress_response={"deflate"})
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.body, b"ok")
+
+    @gen_test
+    async def test_refused(self):
+        self.responses["/"] = _raw_response(
+            b"Content-Encoding: gzip\r\n", gzip.compress(b"hello")
+        )
+        await self.assert_refused("/", "gzip", decompress_response={"deflate"})
+
+    @gen_test
+    async def test_refused_in_list(self):
+        self.responses["/"] = _raw_response(
+            b"Content-Encoding: identity, GZip\r\n" + b"X: y\r\n" * 100,
+            gzip.compress(b"hello"),
+        )
+        await self.assert_refused("/", "gzip", decompress_response={"deflate"})
+
+    @gen_test
+    async def test_refused_in_repeated_header(self):
+        self.responses["/"] = _raw_response(
+            b"Content-Encoding: identity\r\nX: y\r\nContent-Encoding: gzip\r\n",
+            gzip.compress(b"hello"),
+        )
+        await self.assert_refused("/", "gzip", decompress_response={"deflate"})
+
+    @gen_test
+    async def test_refused_in_continuation_line(self):
+        # Recent versions of libcurl join an obs-fold continuation line to
+        # the line before it; older ones pass it on, and HTTPHeaders refuses
+        # it. Either way the body must not be decoded.
+        self.responses["/"] = _raw_response(
+            b"Content-Encoding: identity,\r\n gzip\r\n", gzip.compress(b"hello")
+        )
+        chunks: list[bytes] = []
+        with self.assertRaises(HTTPError):
+            await self.fetch(
+                "/", decompress_response={"deflate"}, streaming_callback=chunks.append
+            )
+        self.assertEqual(chunks, [])
+
+    @gen_test
+    async def test_status_line_inside_block_refused(self):
+        # libcurl accepts "HTTP/x: y" as a header line, but treating it as
+        # a new status line would clear the Content-Encoding seen before it.
+        for line in [b"HTTP/x: y", b"HTTP/1.1 200 OK: x"]:
+            with self.subTest(line):
+                self.responses["/"] = _raw_response(
+                    b"Content-Encoding: gzip\r\n" + line + b"\r\n",
+                    gzip.compress(b"hello"),
+                )
+                chunks: list[bytes] = []
+                with self.assertRaises(HTTPError):
+                    await self.fetch(
+                        "/",
+                        decompress_response={"deflate"},
+                        streaming_callback=chunks.append,
+                    )
+                self.assertEqual(chunks, [])
+
+    @gen_test
+    async def test_redirect_after_trailers(self):
+        # libcurl passes trailers to the header callback with no blank line
+        # after them, so the next response's status line follows directly.
+        chunked = b"5\r\nmoved\r\n0\r\nX-Trailer: 1\r\n\r\n"
+        for decompress in [True, False]:
+            with self.subTest(decompress=decompress):
+                self.responses["/redirect"] = (
+                    b"HTTP/1.1 302 Found\r\nLocation: /final\r\n"
+                    b"Transfer-Encoding: chunked\r\nTrailer: X-Trailer\r\n\r\n"
+                    + chunked
+                )
+                self.responses["/final"] = _raw_response(b"")
+                response = await self.fetch("/redirect", decompress_response=decompress)
+                self.assertEqual(response.code, 200)
+                self.assertEqual(response.body, b"ok")
+
+    @gen_test
+    async def test_100_continue_then_response(self):
+        # A 1xx block is followed by the real status line, which must still
+        # be accepted.
+        self.responses["/"] = b"HTTP/1.1 100 Continue\r\n\r\n" + _raw_response(
+            b"Content-Encoding: gzip\r\n", gzip.compress(b"hello")
+        )
+        response = await self.fetch("/")
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.body, b"hello")
+        self.assertEqual(response.headers["Content-Encoding"], "gzip")
+
+    @gen_test
+    async def test_refused_after_redirect(self):
+        self.responses["/redirect"] = _raw_response(
+            b"Location: /final\r\n", b"", b"302 Found"
+        )
+        self.responses["/final"] = _raw_response(
+            b"Content-Encoding: gzip\r\n", gzip.compress(b"hello")
+        )
+        await self.assert_refused("/redirect", "gzip", decompress_response={"deflate"})
+
+    @gen_test
+    async def test_refused_on_redirect_response(self):
+        # The encoding of a redirect's own (discarded) body is checked too.
+        self.responses["/redirect"] = _raw_response(
+            b"Location: /final\r\nContent-Encoding: gzip\r\n",
+            gzip.compress(b"moved"),
+            b"302 Found",
+        )
+        self.responses["/final"] = _raw_response(b"")
+        await self.assert_refused("/redirect", "gzip", decompress_response={"deflate"})
+
+    def test_check_scales_linearly(self):
+        # The check used to run after every header line, re-splitting the
+        # whole Content-Encoding value each time, so one long value
+        # followed by many short lines (or many repeated Content-Encoding
+        # lines) took time proportional to their product, all on the
+        # IOLoop. libcurl 8.x refuses more than 5000 header lines.
+        shapes = {
+            "long value": lambda n: b"Content-Encoding: "
+            + b"," * (20 * n)
+            + b"\r\n"
+            + b"a: 1\r\n" * n,
+            "repeated header": lambda n: b"Content-Encoding: ,\r\n" * n,
+        }
+        for name, build in shapes.items():
+            with self.subTest(name):
+
+                def f(n):
+                    self.responses["/"] = _raw_response(build(n))
+                    response = self.io_loop.run_sync(lambda: self.fetch("/"))
+                    self.assertEqual(response.code, 200)
+
+                assert_linear_scaling(
+                    f,
+                    400,
+                    4000,
+                    max_ratio=20,
+                    msg="Content-Encoding check (%s) does not scale linearly" % name,
+                )
