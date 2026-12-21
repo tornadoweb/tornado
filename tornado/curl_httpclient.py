@@ -776,11 +776,11 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
             info["invalid_header"] = "response did not start with a status line"
             return 0
         if not header_line:
-            if state != "headers":
-                return None
             # The blank line ends a header block, and libcurl delivers it
             # before any of that response's body. Check the encodings here,
-            # once per block.
+            # once per block. Do this in "after_block" too: libcurl can start
+            # a block with a line we don't recognize as a status line (an
+            # application's CURLOPT_HTTP200ALIASES).
             info["header_state"] = "after_block"
             if not self._check_encodings(headers, decompress_encodings, info):
                 # Returning anything but the length of the line (or None)

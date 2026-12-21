@@ -765,6 +765,18 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
             ([b"\r\n"], False),
             # HTTP/2 status lines have no reason phrase.
             ([b"HTTP/2 200 \r\n", b"content-encoding: deflate\r\n", b"\r\n"], True),
+            # A block that starts with a line we don't take for a status
+            # line (libcurl's CURLOPT_HTTP200ALIASES) is still checked.
+            (
+                [
+                    b"HTTP/1.1 302 Found\r\n",
+                    b"\r\n",
+                    b"X-Alias:200\r\n",
+                    b"Content-Encoding: gzip\r\n",
+                    b"\r\n",
+                ],
+                False,
+            ),
             # A Content-Encoding trailer doesn't affect anything.
             (
                 [
