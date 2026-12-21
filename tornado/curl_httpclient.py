@@ -346,6 +346,7 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
                     "streaming_buffer": None,
                     "body_too_large": False,
                     "unexpected_encoding": None,
+                    "invalid_header": None,
                     "expect_start_line": True,
                     "request": request,
                     "callback": callback,
@@ -409,6 +410,8 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
                     "Content-Encoding %r not enabled by decompress_response"
                     % (info["unexpected_encoding"],)
                 )
+            elif info["invalid_header"] is not None:
+                curl_message = "invalid response header: %s" % (info["invalid_header"],)
             error: CurlError | None = CurlError(curl_error, curl_message)
             assert error is not None
             code = error.code
@@ -744,7 +747,6 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
         # not the end of a block.
         end_of_block = header_line_bytes[:1] in (b"\r", b"\n")
         # header_line as returned by curl includes the end-of-line characters.
-        # whitespace at the start should be preserved to allow multi-line headers
         header_line = "" if end_of_block else header_line.rstrip()
         if not header_line and not end_of_block:
             return None
@@ -775,7 +777,13 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
                 # makes libcurl fail the transfer.
                 return 0
             return None
-        headers.parse_line(header_line)
+        try:
+            headers.parse_line(header_line)
+        except httputil.HTTPInputError as e:
+            # Refuse the response instead of letting the exception escape
+            # into pycurl, which prints it and fails with a generic error.
+            info["invalid_header"] = str(e)
+            return 0
         return None
 
     @staticmethod

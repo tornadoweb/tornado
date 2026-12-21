@@ -22,7 +22,7 @@ import weakref
 from tornado import gen
 from tornado.escape import utf8
 from tornado.httpclient import HTTPError
-from tornado.httputil import HTTPHeaders, HTTPInputError
+from tornado.httputil import HTTPHeaders
 from tornado.log import app_log
 from tornado.iostream import IOStream, StreamClosedError
 from tornado.netutil import add_accept_handler, ssl_options_to_context
@@ -706,8 +706,9 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
         # Even with decoding off, such a line does not silently drop the
         # headers before it.
         self.responses["/"] = _raw_response(b"X-Before: 1\r\nHTTP/1.1 200 OK: x\r\n")
-        with self.assertRaises(HTTPError):
+        with self.assertRaises(HTTPError) as cm:
             await self.fetch("/", decompress_response=False)
+        self.assertIn("invalid response header", str(cm.exception))
 
     def test_header_line_sequences(self):
         # Line sequences as libcurl passes them to the header callback,
@@ -759,6 +760,18 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
                 ],
                 True,
             ),
+            # Content-Encoding in a redirect's trailers is refused at the
+            # next status line, before the headers are cleared.
+            (
+                [
+                    b"HTTP/1.1 302 Found\r\n",
+                    b"\r\n",
+                    b"Content-Encoding: gzip\r\n",
+                    b"HTTP/1.1 200 OK\r\n",
+                    b"\r\n",
+                ],
+                False,
+            ),
             # libcurl 8.11 ends the block at a line starting with CR.
             (
                 [
@@ -782,19 +795,48 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
         for lines, accepted in cases:
             with self.subTest(lines=lines):
                 headers = HTTPHeaders()
-                info = {"unexpected_encoding": None, "expect_start_line": True}
+                info = {
+                    "unexpected_encoding": None,
+                    "invalid_header": None,
+                    "expect_start_line": True,
+                }
                 ok = True
                 for line in lines:
-                    try:
-                        result = client._curl_header_callback(
-                            headers, None, frozenset({"deflate"}), info, line
-                        )
-                    except HTTPInputError:
-                        result = 0
+                    result = client._curl_header_callback(
+                        headers, None, frozenset({"deflate"}), info, line
+                    )
                     if result is not None:
                         ok = False
                         break
                 self.assertEqual(ok, accepted)
+
+    def test_whitespace_lines_scale_linearly(self):
+        # Older versions of libcurl pass whitespace-only (obs-fold) lines
+        # on by themselves. They must not re-run the encoding check.
+        client = create_client()
+        self.addCleanup(client.close)
+
+        def f(n):
+            headers = HTTPHeaders()
+            info = {
+                "unexpected_encoding": None,
+                "invalid_header": None,
+                "expect_start_line": True,
+            }
+            lines = [
+                b"HTTP/1.1 200 OK\r\n",
+                b"Content-Encoding: " + b"," * (20 * n) + b"\r\n",
+            ]
+            lines += [b" \r\n"] * n + [b"\r\n"]
+            for line in lines:
+                result = client._curl_header_callback(
+                    headers, None, frozenset({"deflate"}), info, line
+                )
+                self.assertIsNone(result)
+
+        assert_linear_scaling(
+            f, 400, 4000, max_ratio=20, msg="whitespace lines do not scale linearly"
+        )
 
     @gen_test
     async def test_redirect_after_trailers(self):
