@@ -760,8 +760,12 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
                 ],
                 True,
             ),
-            # Content-Encoding in a redirect's trailers is refused at the
-            # next status line, before the headers are cleared.
+            # The first line must be a status line.
+            ([b"X: y\r\n", b"\r\n"], False),
+            ([b"\r\n"], False),
+            # HTTP/2 status lines have no reason phrase.
+            ([b"HTTP/2 200 \r\n", b"content-encoding: deflate\r\n", b"\r\n"], True),
+            # A Content-Encoding trailer doesn't affect anything.
             (
                 [
                     b"HTTP/1.1 302 Found\r\n",
@@ -770,7 +774,7 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
                     b"HTTP/1.1 200 OK\r\n",
                     b"\r\n",
                 ],
-                False,
+                True,
             ),
             # libcurl 8.11 ends the block at a line starting with CR.
             (
@@ -798,7 +802,7 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
                 info = {
                     "unexpected_encoding": None,
                     "invalid_header": None,
-                    "expect_start_line": True,
+                    "header_state": "start",
                 }
                 ok = True
                 for line in lines:
@@ -821,7 +825,7 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
             info = {
                 "unexpected_encoding": None,
                 "invalid_header": None,
-                "expect_start_line": True,
+                "header_state": "start",
             }
             lines = [
                 b"HTTP/1.1 200 OK\r\n",

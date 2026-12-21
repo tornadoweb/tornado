@@ -347,7 +347,7 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
                     "body_too_large": False,
                     "unexpected_encoding": None,
                     "invalid_header": None,
-                    "expect_start_line": True,
+                    "header_state": "start",
                     "request": request,
                     "callback": callback,
                     "queue_start_time": queue_start_time,
@@ -736,7 +736,13 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
         # a CONNECT proxy's response, and every response in a redirect or
         # authentication retry that libcurl follows itself. Each starts
         # with a status line and ends with a blank line. Trailers come after
-        # the blank line and the body, with no blank line of their own.
+        # the blank line and the body, with no blank line of their own, so
+        # after a blank line the next line is either a trailer or the status
+        # line of another response. info["header_state"] is:
+        #
+        # * "start": nothing yet; the line must be a status line.
+        # * "headers": inside a header block.
+        # * "after_block": after a blank line; a status line or a trailer.
         header_line = native_str(header_line_bytes.decode("latin1"))
         if header_callback is not None:
             self.io_loop.add_callback(header_callback, header_line)
@@ -750,15 +756,12 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
         header_line = "" if end_of_block else header_line.rstrip()
         if not header_line and not end_of_block:
             return None
-        if info["expect_start_line"] and header_line.startswith("HTTP/"):
-            # A new response. A line starting with "HTTP/" anywhere else
-            # (libcurl accepts "HTTP/x: y" as a header line) is parsed as
-            # a header below, which rejects it.
-            info["expect_start_line"] = False
-            # The previous block was checked at its blank line; this also
-            # covers any trailers that came after it.
-            if not self._check_encodings(headers, decompress_encodings, info):
-                return 0
+        state = info["header_state"]
+        if state != "headers" and header_line.startswith("HTTP/"):
+            # A new response. A line starting with "HTTP/" inside a block
+            # (libcurl accepts "HTTP/x: y" as a header line) is parsed as a
+            # header below, which rejects it.
+            info["header_state"] = "headers"
             headers.clear()
             try:
                 _version, _code, reason = httputil.parse_response_start_line(
@@ -766,12 +769,19 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
                 )
                 header_line = "X-Http-Reason: %s" % reason
             except httputil.HTTPInputError:
+                # Some status lines from libcurl don't match (an HTTP/2
+                # status line has no reason phrase).
                 return None
+        elif state == "start":
+            info["invalid_header"] = "response did not start with a status line"
+            return 0
         if not header_line:
+            if state != "headers":
+                return None
             # The blank line ends a header block, and libcurl delivers it
             # before any of that response's body. Check the encodings here,
             # once per block.
-            info["expect_start_line"] = True
+            info["header_state"] = "after_block"
             if not self._check_encodings(headers, decompress_encodings, info):
                 # Returning anything but the length of the line (or None)
                 # makes libcurl fail the transfer.
