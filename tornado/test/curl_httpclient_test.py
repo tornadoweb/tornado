@@ -22,6 +22,7 @@ import weakref
 from tornado import gen
 from tornado.escape import utf8
 from tornado.httpclient import HTTPError
+from tornado.httputil import HTTPHeaders, HTTPInputError
 from tornado.log import app_log
 from tornado.iostream import IOStream, StreamClosedError
 from tornado.netutil import add_accept_handler, ssl_options_to_context
@@ -707,6 +708,93 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
         self.responses["/"] = _raw_response(b"X-Before: 1\r\nHTTP/1.1 200 OK: x\r\n")
         with self.assertRaises(HTTPError):
             await self.fetch("/", decompress_response=False)
+
+    def test_header_line_sequences(self):
+        # Line sequences as libcurl passes them to the header callback,
+        # including ones that only some versions of libcurl produce, so
+        # this doesn't depend on the installed version.
+        cases = [
+            # A line of only whitespace is not the end of the block, so
+            # "HTTP/x: y" after it doesn't clear the Content-Encoding.
+            (
+                [
+                    b"HTTP/1.1 200 OK\r\n",
+                    b" \r\n",
+                    b"Content-Encoding: gzip\r\n",
+                    b"HTTP/x: y\r\n",
+                    b"\r\n",
+                ],
+                False,
+            ),
+            (
+                [
+                    b"HTTP/1.1 200 OK\r\n",
+                    b"\t\r\n",
+                    b"Content-Encoding: gzip\r\n",
+                    b"\r\n",
+                ],
+                False,
+            ),
+            # Trailers, then the next response of a redirect.
+            (
+                [
+                    b"HTTP/1.1 302 Found\r\n",
+                    b"Location: /final\r\n",
+                    b"\r\n",
+                    b"X-Trailer: 1\r\n",
+                    b"HTTP/1.1 200 OK\r\n",
+                    b"Content-Encoding: deflate\r\n",
+                    b"\r\n",
+                ],
+                True,
+            ),
+            (
+                [
+                    b"HTTP/1.1 100 Continue\r\n",
+                    b"\r\n",
+                    b"HTTP/1.1 200 OK\r\n",
+                    b" \r\n",
+                    b"Content-Encoding: identity\r\n",
+                    b"\n",
+                ],
+                True,
+            ),
+            # libcurl 8.11 ends the block at a line starting with CR.
+            (
+                [
+                    b"HTTP/1.1 200 OK\r\n",
+                    b"Content-Encoding: gzip\r\n",
+                    b"\r \r\n",
+                ],
+                False,
+            ),
+            (
+                [
+                    b"HTTP/1.1 200 OK\r\n",
+                    b"Content-Encoding: gzip\r\n",
+                    b"\rX: y\r\n",
+                ],
+                False,
+            ),
+        ]
+        client = create_client()
+        self.addCleanup(client.close)
+        for lines, accepted in cases:
+            with self.subTest(lines=lines):
+                headers = HTTPHeaders()
+                info = {"unexpected_encoding": None, "expect_start_line": True}
+                ok = True
+                for line in lines:
+                    try:
+                        result = client._curl_header_callback(
+                            headers, None, frozenset({"deflate"}), info, line
+                        )
+                    except HTTPInputError:
+                        result = 0
+                    if result is not None:
+                        ok = False
+                        break
+                self.assertEqual(ok, accepted)
 
     @gen_test
     async def test_redirect_after_trailers(self):

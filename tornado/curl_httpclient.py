@@ -737,14 +737,26 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
         header_line = native_str(header_line_bytes.decode("latin1"))
         if header_callback is not None:
             self.io_loop.add_callback(header_callback, header_line)
+        # libcurl ends a header block at a line that starts with CR or LF,
+        # and starts the body right after it. Older versions of libcurl
+        # also pass on a line of only spaces or tabs (an obs-fold
+        # continuation) rather than joining it to the line before; that is
+        # not the end of a block.
+        end_of_block = header_line_bytes[:1] in (b"\r", b"\n")
         # header_line as returned by curl includes the end-of-line characters.
         # whitespace at the start should be preserved to allow multi-line headers
-        header_line = header_line.rstrip()
+        header_line = "" if end_of_block else header_line.rstrip()
+        if not header_line and not end_of_block:
+            return None
         if info["expect_start_line"] and header_line.startswith("HTTP/"):
             # A new response. A line starting with "HTTP/" anywhere else
             # (libcurl accepts "HTTP/x: y" as a header line) is parsed as
             # a header below, which rejects it.
             info["expect_start_line"] = False
+            # The previous block was checked at its blank line; this also
+            # covers any trailers that came after it.
+            if not self._check_encodings(headers, decompress_encodings, info):
+                return 0
             headers.clear()
             try:
                 _version, _code, reason = httputil.parse_response_start_line(
