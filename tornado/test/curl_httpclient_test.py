@@ -682,8 +682,9 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
 
     @gen_test
     async def test_status_line_inside_block_refused(self):
-        # libcurl accepts "HTTP/x: y" as a header line, but treating it as
-        # a new status line would clear the Content-Encoding seen before it.
+        # libcurl accepts "HTTP/x: y" as a header line. It is not a new
+        # status line, and treating it as one would clear the headers seen
+        # before it, including a Content-Encoding that libcurl acts on.
         for line in [b"HTTP/x: y", b"HTTP/1.1 200 OK: x"]:
             with self.subTest(line):
                 self.responses["/"] = _raw_response(
@@ -698,6 +699,14 @@ class CurlContentEncodingCheckTest(AsyncTestCase):
                         streaming_callback=chunks.append,
                     )
                 self.assertEqual(chunks, [])
+
+    @gen_test
+    async def test_status_line_inside_block_not_a_new_response(self):
+        # Even with decoding off, such a line does not silently drop the
+        # headers before it.
+        self.responses["/"] = _raw_response(b"X-Before: 1\r\nHTTP/1.1 200 OK: x\r\n")
+        with self.assertRaises(HTTPError):
+            await self.fetch("/", decompress_response=False)
 
     @gen_test
     async def test_redirect_after_trailers(self):

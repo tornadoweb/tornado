@@ -346,6 +346,7 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
                     "streaming_buffer": None,
                     "body_too_large": False,
                     "unexpected_encoding": None,
+                    "expect_start_line": True,
                     "request": request,
                     "callback": callback,
                     "queue_start_time": queue_start_time,
@@ -724,18 +725,26 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
         info: dict[str, Any],
         header_line_bytes: bytes,
     ) -> int | None:
+        # Note that libcurl calls this once per *line*, not once per header
+        # block as Tornado's own parsers do, so anything done here on every
+        # call that looks at the headers collected so far is quadratic.
+        #
+        # One transfer can deliver several header blocks: 1xx responses,
+        # a CONNECT proxy's response, and every response in a redirect or
+        # authentication retry that libcurl follows itself. Each starts
+        # with a status line and ends with a blank line. Trailers come after
+        # the blank line and the body, with no blank line of their own.
         header_line = native_str(header_line_bytes.decode("latin1"))
         if header_callback is not None:
             self.io_loop.add_callback(header_callback, header_line)
         # header_line as returned by curl includes the end-of-line characters.
         # whitespace at the start should be preserved to allow multi-line headers
         header_line = header_line.rstrip()
-        if header_line.startswith("HTTP/"):
-            # Check the block we are about to discard: libcurl accepts lines
-            # like "HTTP/x: y" in the middle of a block, after it has already
-            # seen that block's Content-Encoding.
-            if not self._check_encodings(headers, decompress_encodings, info):
-                return 0
+        if info["expect_start_line"] and header_line.startswith("HTTP/"):
+            # A new response. A line starting with "HTTP/" anywhere else
+            # (libcurl accepts "HTTP/x: y" as a header line) is parsed as
+            # a header below, which rejects it.
+            info["expect_start_line"] = False
             headers.clear()
             try:
                 _version, _code, reason = httputil.parse_response_start_line(
@@ -747,8 +756,8 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
         if not header_line:
             # The blank line ends a header block, and libcurl delivers it
             # before any of that response's body. Check the encodings here,
-            # once per block: checking after every line made the cost
-            # proportional to (header lines x Content-Encoding length).
+            # once per block.
+            info["expect_start_line"] = True
             if not self._check_encodings(headers, decompress_encodings, info):
                 # Returning anything but the length of the line (or None)
                 # makes libcurl fail the transfer.
