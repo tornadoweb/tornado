@@ -151,6 +151,10 @@ Backwards-incompatible changes
   behaved this way (Python's socket and ssl modules apply the same codec), so both clients
   now agree. Applications that need browser-compatible handling of these names should
   convert the hostname themselves before making the request.
+- ``curl_httpclient`` now requires the first header line of a response to be an HTTP status
+  line (starting with ``HTTP/``). Responses whose status line libcurl accepts through
+  ``CURLOPT_HTTP200ALIASES`` (set with ``prepare_curl_callback``, for example for
+  ``ICY 200 OK``) are now rejected.
 - SSL errors on server connections (such as TLS alerts, plain-HTTP requests to an HTTPS
   port, or unsupported protocol versions) are now logged at ``INFO`` instead of ``WARNING``,
   except for ``ssl.SSLSyscallError``. Handshake failures on client connections are no
@@ -244,6 +248,10 @@ Type annotation changes
 - IDN hostnames are now supported (see "Backwards-incompatible changes" above for how they
   are converted).
 - Debug messages from libcurl that are not valid UTF-8 no longer cause errors.
+- A header line that starts with ``HTTP/`` inside a header block is no longer taken for the
+  start of a new response (which discarded the headers before it); it is rejected as an
+  invalid header. Invalid header lines now fail with an "invalid response header" error,
+  instead of a generic libcurl error and a traceback printed to stderr.
 
 `tornado.escape`
 ~~~~~~~~~~~~~~~~
