@@ -3704,7 +3704,10 @@ class StaticFileHandler(RequestHandler):
         .. versionadded:: 3.1
         """
         assert self.absolute_path is not None
-        mime_type, encoding = mimetypes.guess_type(self.absolute_path)
+        if sys.version_info >= (3, 13):
+            mime_type, encoding = mimetypes.guess_file_type(self.absolute_path)
+        else:
+            mime_type, encoding = mimetypes.guess_type(self.absolute_path)
         # per RFC 6713, use the appropriate type for a gzip compressed file
         if encoding == "gzip":
             return "application/gzip"
