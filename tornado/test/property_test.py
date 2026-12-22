@@ -72,9 +72,16 @@ except ImportError:
 # coverage runs; these tests are about correctness, not speed.
 settings.register_profile("tornado", deadline=None, print_blob=True)
 # For runs that only need these tests to execute, not to search hard for
-# bugs (the coverage env in tox.ini).
+# bugs: the regular tox configurations and the coverage env.
 settings.register_profile(
     "tornado-quick", parent=settings.get_profile("tornado"), max_examples=10
+)
+# For the "property" tox env, which runs only these tests, on one Python
+# version. In CI, Hypothesis derandomizes (it generates the same examples on
+# every run), so the number of examples is what decides how much it covers.
+# 5000 examples take about 4 minutes.
+settings.register_profile(
+    "tornado-long", parent=settings.get_profile("tornado"), max_examples=5000
 )
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "tornado"))
 
@@ -83,7 +90,11 @@ settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "tornado"))
 header_names = st.from_regex(_ABNF.field_name, fullmatch=True)
 header_values = st.from_regex(_ABNF.field_value, fullmatch=True)
 tokens = st.from_regex(_ABNF.token, fullmatch=True)
-request_targets = st.from_regex(_ABNF.request_target, fullmatch=True)
+# parse_request_start_line also rejects "#" (a fragment is never part of a
+# request target), which _ABNF.request_target allows.
+request_targets = st.from_regex(_ABNF.request_target, fullmatch=True).filter(
+    lambda target: "#" not in target
+)
 http1_versions = st.sampled_from(["HTTP/1.0", "HTTP/1.1"])
 reason_phrases = st.from_regex(_ABNF.reason_phrase, fullmatch=True)
 
