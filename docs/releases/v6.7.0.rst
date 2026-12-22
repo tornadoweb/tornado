@@ -89,6 +89,13 @@ Backwards-incompatible changes
 - HTTP request targets containing ``#`` are now rejected with a 400 error. A fragment is
   never part of an HTTP request (and browsers never send one); previously it was included
   in the request's path or query.
+- `.HTTPServerRequest` now supports requests whose target is an absolute URI (such as
+  ``GET http://example.com/path HTTP/1.1``), as RFC 9112 section 3.2.2 requires. Previously
+  the whole URI was used as the path, so these requests usually got a 404. Now ``uri``,
+  ``path``, and ``query`` do not include the scheme and host, and the URI's host replaces
+  the ``Host`` header. An ``https`` URI is rejected with a 400 error unless the request's
+  ``protocol`` is ``https``. HTTP proxies built with Tornado that read the absolute URI from
+  ``request.uri`` should use `.HTTPServerRequest.full_url` instead.
 - A ``multipart/form-data`` request whose ``Content-Type`` has more than one ``boundary``
   parameter is now rejected with a 400 error instead of using the first one.
 - `.AsyncHTTPClient` now raises `ValueError` if ``auth_username``, ``auth_password``,

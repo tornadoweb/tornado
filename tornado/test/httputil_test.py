@@ -981,6 +981,85 @@ class HTTPServerRequestTest(TestCase):
         )
         self.assertNotIn("Canary", repr(request))
 
+    def test_absolute_form(self):
+        for target, host, host_name, uri, path, query in [
+            ("http://a.com/b?c=d", "a.com", "a.com", "/b?c=d", "/b", "c=d"),
+            ("HTTP://A.com:80/b", "A.com:80", "a.com", "/b", "/b", ""),
+            ("http://a.com", "a.com", "a.com", "/", "/", ""),
+            ("http://a.com?c=d", "a.com", "a.com", "/?c=d", "/", "c=d"),
+            ("http://a.com//b", "a.com", "a.com", "//b", "//b", ""),
+            (
+                "http://a.com/?u=http://b/",
+                "a.com",
+                "a.com",
+                "/?u=http://b/",
+                "/",
+                "u=http://b/",
+            ),
+            ("http://[::1]:80/b", "[::1]:80", "[::1]", "/b", "/b", ""),
+        ]:
+            with self.subTest(target=target):
+                request = HTTPServerRequest(
+                    start_line=RequestStartLine("GET", target, "HTTP/1.1"),
+                    headers=HTTPHeaders({"Host": "ignored.example"}),
+                )
+                self.assertEqual(request.host, host)
+                self.assertEqual(request.headers["Host"], host)
+                self.assertEqual(request.host_name, host_name)
+                self.assertEqual(request.uri, uri)
+                self.assertEqual(request.path, path)
+                self.assertEqual(request.query, query)
+                self.assertEqual(request.full_url(), "http://" + host + uri)
+
+    def test_absolute_form_host_header(self):
+        start_line = RequestStartLine("GET", "http://a.com/", "HTTP/1.1")
+        for headers in [
+            HTTPHeaders(),
+            HTTPHeaders({"Host": "a b"}),
+            HTTPHeaders({"Host": "a.com,b.com"}),
+        ]:
+            with self.subTest(headers=headers):
+                with self.assertRaises(HTTPInputError):
+                    HTTPServerRequest(start_line=start_line, headers=headers)
+        request = HTTPServerRequest(start_line=start_line._replace(version="HTTP/1.0"))
+        self.assertEqual(request.host, "a.com")
+
+    def test_absolute_form_invalid(self):
+        for target in [
+            "http://",
+            "http:///b",
+            "http://:80/b",
+            "http://user@a.com/b",
+            "http://user:password@a.com/b",
+            "http://a.com,b.com/b",
+            "http://a.com\\b",
+            "http://a.com:" + "1" * 5000 + "/b",
+            "https://a.com/b",
+        ]:
+            with self.subTest(target=target[:40]):
+                with self.assertRaises(HTTPInputError):
+                    HTTPServerRequest(
+                        start_line=RequestStartLine("GET", target, "HTTP/1.1"),
+                        headers=HTTPHeaders({"Host": "a.com"}),
+                    )
+
+    def test_other_request_target_forms(self):
+        for method, target in [
+            ("OPTIONS", "*"),
+            ("CONNECT", "a.com:443"),
+            ("GET", "/http://a.com/b"),
+            ("GET", "//a.com/b"),
+            ("GET", "ftp://a.com/b"),
+        ]:
+            with self.subTest(target=target):
+                request = HTTPServerRequest(
+                    start_line=RequestStartLine(method, target, "HTTP/1.1"),
+                    headers=HTTPHeaders({"Host": "b.com"}),
+                )
+                self.assertEqual(request.uri, target)
+                self.assertEqual(request.path, target)
+                self.assertEqual(request.host, "b.com")
+
     def test_query_arguments_within_limit(self):
         n = _DEFAULT_PARSE_BODY_CONFIG.urlencoded.max_arguments
         uri = "/?" + "&".join("a=%d" % i for i in range(n))
