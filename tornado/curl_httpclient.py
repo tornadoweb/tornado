@@ -346,6 +346,8 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
                     "streaming_buffer": None,
                     "body_too_large": False,
                     "unexpected_encoding": None,
+                    "invalid_header": None,
+                    "header_state": "start",
                     "request": request,
                     "callback": callback,
                     "queue_start_time": queue_start_time,
@@ -408,6 +410,8 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
                     "Content-Encoding %r not enabled by decompress_response"
                     % (info["unexpected_encoding"],)
                 )
+            elif info["invalid_header"] is not None:
+                curl_message = "invalid response header: %s" % (info["invalid_header"],)
             error: CurlError | None = CurlError(curl_error, curl_message)
             assert error is not None
             code = error.code
@@ -724,13 +728,40 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
         info: dict[str, Any],
         header_line_bytes: bytes,
     ) -> int | None:
+        # Note that libcurl calls this once per *line*, not once per header
+        # block as Tornado's own parsers do, so anything done here on every
+        # call that looks at the headers collected so far is quadratic.
+        #
+        # One transfer can deliver several header blocks: 1xx responses,
+        # a CONNECT proxy's response, and every response in a redirect or
+        # authentication retry that libcurl follows itself. Each starts
+        # with a status line and ends with a blank line. Trailers come after
+        # the blank line and the body, with no blank line of their own, so
+        # after a blank line the next line is either a trailer or the status
+        # line of another response. info["header_state"] is:
+        #
+        # * "start": nothing yet; the line must be a status line.
+        # * "headers": inside a header block.
+        # * "after_block": after a blank line; a status line or a trailer.
         header_line = native_str(header_line_bytes.decode("latin1"))
         if header_callback is not None:
             self.io_loop.add_callback(header_callback, header_line)
+        # libcurl ends a header block at a line that starts with CR or LF,
+        # and starts the body right after it. Older versions of libcurl
+        # also pass on a line of only spaces or tabs (an obs-fold
+        # continuation) rather than joining it to the line before; that is
+        # not the end of a block.
+        end_of_block = header_line_bytes[:1] in (b"\r", b"\n")
         # header_line as returned by curl includes the end-of-line characters.
-        # whitespace at the start should be preserved to allow multi-line headers
-        header_line = header_line.rstrip()
-        if header_line.startswith("HTTP/"):
+        header_line = "" if end_of_block else header_line.rstrip()
+        if not header_line and not end_of_block:
+            return None
+        state = info["header_state"]
+        if state != "headers" and header_line.startswith("HTTP/"):
+            # A new response. A line starting with "HTTP/" inside a block
+            # (libcurl accepts "HTTP/x: y" as a header line) is parsed as a
+            # header below, which rejects it.
+            info["header_state"] = "headers"
             headers.clear()
             try:
                 _version, _code, reason = httputil.parse_response_start_line(
@@ -738,23 +769,51 @@ class CurlAsyncHTTPClient(AsyncHTTPClient):
                 )
                 header_line = "X-Http-Reason: %s" % reason
             except httputil.HTTPInputError:
+                # Some status lines from libcurl don't match (an HTTP/2
+                # status line has no reason phrase).
                 return None
+        elif state == "start":
+            info["invalid_header"] = "response did not start with a status line"
+            return 0
         if not header_line:
+            # The blank line ends a header block, and libcurl delivers it
+            # before any of that response's body. Check the encodings here,
+            # once per block. Do this in "after_block" too: libcurl can start
+            # a block with a line we don't recognize as a status line (an
+            # application's CURLOPT_HTTP200ALIASES).
+            info["header_state"] = "after_block"
+            if not self._check_encodings(headers, decompress_encodings, info):
+                # Returning anything but the length of the line (or None)
+                # makes libcurl fail the transfer.
+                return 0
             return None
-        headers.parse_line(header_line)
+        try:
+            headers.parse_line(header_line)
+        except httputil.HTTPInputError as e:
+            # Refuse the response instead of letting the exception escape
+            # into pycurl, which prints it and fails with a generic error.
+            info["invalid_header"] = str(e)
+            return 0
+        return None
+
+    @staticmethod
+    def _check_encodings(
+        headers: httputil.HTTPHeaders,
+        decompress_encodings: frozenset[str],
+        info: dict[str, Any],
+    ) -> bool:
         if decompress_encodings and "Content-Encoding" in headers:
             # Once decoding is enabled at all, libcurl decodes whichever
             # encoding the response names, whether or not we asked for it.
             # Refuse the response before any of its body reaches a decoder
             # we did not choose to expose.
+            allowed = decompress_encodings | {"", "identity"}
             for encoding in headers["Content-Encoding"].split(","):
                 encoding = encoding.strip().lower()
-                if encoding not in decompress_encodings | {"", "identity"}:
+                if encoding not in allowed:
                     info["unexpected_encoding"] = encoding
-                    # Returning anything but the length of the line (or
-                    # None) makes libcurl fail the transfer.
-                    return 0
-        return None
+                    return False
+        return True
 
     def _curl_debug(self, debug_type: int, debug_msg: bytes) -> None:
         debug_types = ("I", "<", ">", "<", ">")
