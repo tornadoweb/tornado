@@ -293,9 +293,11 @@ def main() -> None:
             print("Either -m or a path must be specified", file=sys.stderr)
             sys.exit(1)
         path = rest[0]
+        watched_path: str | None = os.path.abspath(path)
         sys.argv = rest[:]
     else:
         path = None
+        watched_path = None
         sys.argv = [sys.argv[0]] + rest
 
     # SystemExit.code is typed funny: https://github.com/python/typeshed/issues/8513
@@ -340,6 +342,12 @@ def main() -> None:
         loader = spec.loader if spec is not None else None
         if loader is not None and isinstance(loader, importlib.abc.FileLoader):
             watch(loader.get_filename())
+    else:
+        assert watched_path is not None
+        if os.path.isdir(watched_path):
+            watch(os.path.join(watched_path, "__main__.py"))
+        else:
+            watch(watched_path)
     if opts.until_success and not exit_status:
         return
     wait()

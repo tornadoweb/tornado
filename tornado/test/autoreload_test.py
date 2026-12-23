@@ -290,3 +290,99 @@ else:
         )
 
         self.assertEqual(out, "exiting cleanly\n")
+
+    def _run_and_modify_subprocess(self, args, target_file):
+        parts = [os.getcwd()]
+        if "PYTHONPATH" in os.environ:
+            parts += [
+                os.path.join(os.getcwd(), part)
+                for part in os.environ["PYTHONPATH"].split(os.pathsep)
+            ]
+        pythonpath = os.pathsep.join(parts)
+
+        marker = os.path.join(self.path, "started")
+        p = Popen(
+            args,
+            stdout=subprocess.PIPE,
+            env=dict(os.environ, PYTHONPATH=pythonpath),
+            cwd=self.path,
+            universal_newlines=True,
+            encoding="utf-8",
+        )
+        try:
+            # Wait for the first run to complete and write the marker file.
+            for _ in range(40):
+                if os.path.exists(marker):
+                    break
+                if p.poll() is not None:
+                    raise Exception(f"subprocess exited early with code {p.returncode}")
+                time.sleep(0.05)
+            else:
+                raise Exception("subprocess failed to start")
+
+            # Wait for autoreload's PeriodicCallback (500ms) to record the
+            # initial mtime, then bump mtime. Bump again if a slow machine
+            # delayed the first poll past the first bump.
+            mtime = os.stat(target_file).st_mtime
+            bump = 2
+            deadline = time.monotonic() + 6.0
+            time.sleep(0.7)
+            while p.poll() is None and time.monotonic() < deadline:
+                os.utime(target_file, (mtime + bump, mtime + bump))
+                bump += 2
+                for _ in range(10):
+                    if p.poll() is not None:
+                        break
+                    time.sleep(0.1)
+            if p.poll() is None:
+                raise Exception("subprocess failed to reload and terminate")
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+        out = p.communicate()[0]
+        self.assertEqual(p.returncode, 0)
+        return out
+
+    def test_reload_wrapper_file_change(self):
+        # runpy.run_path restores sys.modules["__main__"] when the script
+        # exits, so the wrapper must explicitly watch the script path.
+        main = """\
+import os
+
+marker = "started"
+if not os.path.exists(marker):
+    print("run 1", flush=True)
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write("1")
+else:
+    print("run 2", flush=True)
+    os._exit(0)
+"""
+        self.write_files({"script.py": main})
+        out = self._run_and_modify_subprocess(
+            [sys.executable, "-m", "tornado.autoreload", "script.py"],
+            os.path.join(self.path, "script.py"),
+        )
+        self.assertEqual(out, "run 1\nrun 2\n")
+
+    def test_reload_wrapper_directory_change(self):
+        # When invoked on a directory, the wrapper must watch its __main__.py.
+        main = """\
+import os
+
+marker = "started"
+if not os.path.exists(marker):
+    print("run 1", flush=True)
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write("1")
+else:
+    print("run 2", flush=True)
+    os._exit(0)
+"""
+        self.write_files({"testapp": {"__main__.py": main}})
+        out = self._run_and_modify_subprocess(
+            [sys.executable, "-m", "tornado.autoreload", "testapp"],
+            os.path.join(self.path, "testapp", "__main__.py"),
+        )
+        self.assertEqual(out, "run 1\nrun 2\n")
