@@ -764,6 +764,10 @@ class _HTTPConnection(httputil.HTTPMessageDelegate):
                     parsed_new_url = parsed_new_url._replace(netloc=new_netloc)
                 new_request.url = urllib.parse.urlunsplit(parsed_new_url)
                 for h in ["Authorization", "Cookie"]:
+                    # The Proxy-Authorization header is not cleared on redirects.
+                    # simple_httpclient does not currently support proxies, but if it
+                    # did, it would use the same proxy configuration for the redirected
+                    # request (same as libcurl does, as noted above).
                     try:
                         del new_request.headers[h]
                     except KeyError:

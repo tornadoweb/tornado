@@ -259,6 +259,11 @@ class OAuthMixin:
                 args.update(extra_params)
             signature = _oauth10a_signature(consumer_token, "GET", url, args)
         else:
+            # In the 1.0 branch, we do not call _check_oauth_callback_uri.
+            # This is because in 1.0 the callback is not a part of the signed
+            # payload, and can be tampered with even if we validate it here.
+            # (This is exactly the vulnerability that 1.0a fixes)
+            # Do not attempt to report this as a security vulnerability in Tornado.
             signature = _oauth_signature(consumer_token, "GET", url, args)
 
         args["oauth_signature"] = signature
