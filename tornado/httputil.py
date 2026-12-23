@@ -416,7 +416,8 @@ class HTTPServerRequest:
 
     .. attribute:: uri
 
-       The requested uri.
+       The requested uri, without the scheme and host. If the client sent an
+       absolute URI, they are removed; see `full_url`.
 
     .. attribute:: path
 
@@ -457,7 +458,8 @@ class HTTPServerRequest:
 
     .. attribute:: host
 
-       The requested hostname, usually taken from the ``Host`` header.
+       The requested hostname, usually taken from the ``Host`` header. If the
+       client sent an absolute URI, its host replaces the ``Host`` header.
 
     .. attribute:: arguments
 
@@ -512,6 +514,9 @@ class HTTPServerRequest:
     .. versionchanged:: 6.7
        The ``method``, ``uri``, ``version``, and ``host`` arguments have been removed.
        ``start_line`` is required, and all arguments are keyword-only.
+
+    .. versionchanged:: 6.7
+       Request targets that are absolute ``http`` or ``https`` URIs are now supported.
     """
 
     path: str
@@ -567,6 +572,18 @@ class HTTPServerRequest:
             # be used to exploit differences between proxies when multiple headers
             # are supplied).
             raise HTTPInputError("Multiple host headers not allowed: %r" % self.host)
+        if match := _absolute_form_re.fullmatch(self.uri):
+            scheme, host, path = match.groups()
+            if scheme.lower() == "https" and self.protocol != "https":
+                raise HTTPInputError("https request target on insecure connection")
+            if (
+                not host.partition(":")[0]
+                or "," in host
+                or not _ABNF.host.fullmatch(host)
+            ):
+                raise HTTPInputError("Invalid host in request target: %r" % host)
+            self.host = self.headers["Host"] = host
+            self.uri = path if path.startswith("/") else "/" + path
         try:
             self.host_name = split_host_and_port(self.host.lower())[0]
         except ValueError:
@@ -1423,6 +1440,7 @@ def doctests() -> unittest.TestSuite:
 
 
 _netloc_re = re.compile(r"^(.+):([0-9]+)$")
+_absolute_form_re = re.compile(r"(https?)://([^/?]*)(.*)", re.IGNORECASE)
 
 
 def _url_to_ascii(url: str) -> str:

@@ -1093,6 +1093,86 @@ ok
                 )
 
 
+class AbsoluteFormTest(AsyncHTTPTestCase):
+    class Handler(RequestHandler):
+        def get(self):
+            self.write(
+                dict(
+                    full_url=self.request.full_url(),
+                    host_header=self.request.headers["Host"],
+                    uri=self.request.uri,
+                )
+            )
+
+        def post(self):
+            self.write("ok")
+
+    def get_app(self):
+        return Application([("/path", self.Handler)])
+
+    def get_httpserver_options(self):
+        return dict(xheaders=True)
+
+    def fetch_raw(self, start_line, *headers):
+        async def fetch():
+            with closing(IOStream(socket.socket())) as stream:
+                await stream.connect(("127.0.0.1", self.get_http_port()))
+                lines = [start_line, *headers, "Connection: close", "", ""]
+                await stream.write(utf8("\r\n".join(lines)))
+                return await read_stream_body(stream)
+
+        start_line, _, body = self.io_loop.run_sync(fetch)
+        return start_line.code, body
+
+    def test_http(self):
+        code, body = self.fetch_raw(
+            "GET http://www.example.com:8080/path?a=b HTTP/1.1", "Host: other.example"
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            json_decode(body),
+            dict(
+                full_url="http://www.example.com:8080/path?a=b",
+                host_header="www.example.com:8080",
+                uri="/path?a=b",
+            ),
+        )
+
+    def test_http_on_secure_connection(self):
+        code, body = self.fetch_raw(
+            "GET http://www.example.com/path HTTP/1.1",
+            "Host: www.example.com",
+            "X-Scheme: https",
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(json_decode(body)["full_url"], "https://www.example.com/path")
+
+    def test_https(self):
+        start_line = "GET https://www.example.com/path HTTP/1.1"
+        host = "Host: www.example.com"
+        code, body = self.fetch_raw(start_line, host, "X-Scheme: https")
+        self.assertEqual(code, 200)
+        self.assertEqual(json_decode(body)["full_url"], "https://www.example.com/path")
+        with ExpectLog(
+            gen_log, ".*Malformed HTTP message.*https request", level=logging.INFO
+        ):
+            code, body = self.fetch_raw(start_line, host)
+        self.assertEqual(code, 400)
+
+    def test_cross_origin_protection(self):
+        start_line = "POST http://www.example.com/path HTTP/1.1"
+        headers = ["Host: other.example", "Content-Length: 0"]
+        code, body = self.fetch_raw(
+            start_line, *headers, "Origin: http://www.example.com"
+        )
+        self.assertEqual(code, 200)
+        with ExpectLog(gen_log, ".*Origin 'http://other.example' not allowed"):
+            code, body = self.fetch_raw(
+                start_line, *headers, "Origin: http://other.example"
+            )
+        self.assertEqual(code, 403)
+
+
 class XHeaderTest(HandlerBaseTestCase):
     class Handler(RequestHandler):
         def get(self):
