@@ -108,6 +108,8 @@ missing_references = {
     "socket.socket",
     "unittest.case.TestCase",
     "TextIO",
+    # Only defined on platforms with AF_UNIX (not Windows).
+    "bind_unix_socket",
     # Other stuff. I'm not sure why some of these are showing up, but
     # I'm just listing everything here to avoid blocking the upgrade of sphinx.
     "Future",
