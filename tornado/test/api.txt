@@ -1197,6 +1197,7 @@ tornado.websocket.WebSocketHandler.ping_timeout: property
 tornado.websocket.WebSocketHandler.select_subprotocol: method(self, subprotocols)
 tornado.websocket.WebSocketHandler.selected_subprotocol: property
 tornado.websocket.WebSocketHandler.set_nodelay: method(self, value)
+tornado.websocket.WebSocketHandler.wait_closed: method(self)
 tornado.websocket.WebSocketHandler.write_message: method(self, message, binary=False)
 tornado.websocket.WebSocketHandler.ws_connection: attribute
 tornado.websocket.WebSocketProtocol: class(abc.ABC)

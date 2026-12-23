@@ -1105,6 +1105,75 @@ class RawHandshakeMixin(WebSocketBaseTestCase):
         return headers
 
 
+class WebSocketWaitClosedTest(RawHandshakeMixin):
+    handler: WebSocketHandler
+    closed: asyncio.Event
+
+    def get_app(self):
+        test = self
+        self.fail_open = asyncio.Event()
+
+        class Handler(WebSocketHandler):
+            def initialize(self):
+                # Applications may already track on_close with their own event.
+                self._close_event = test.closed = asyncio.Event()
+
+            async def open(self):
+                test.handler = self
+                if self.request.path == "/error":
+                    await test.fail_open.wait()
+                    raise RuntimeError("open failed")
+
+            def on_close(self):
+                self._close_event.set()
+
+        return Application([("/echo", Handler), ("/error", Handler)])
+
+    @gen_test
+    async def test_wait_for_peer_close(self):
+        await self.handshake("")
+        stream = self.conns_to_close[-1]
+        self.handler.close()
+        self.assertEqual(await stream.read_bytes(2), b"\x88\x00")
+        waiter = asyncio.create_task(self.handler.wait_closed())
+        await asyncio.sleep(0)
+        self.assertFalse(waiter.done())
+        self.assertFalse(self.closed.is_set())
+
+        # A masked close frame with an empty payload.
+        await stream.write(b"\x88\x80abcd")
+        await waiter
+        self.assertTrue(self.closed.is_set())
+        await self.handler.wait_closed()
+
+    @gen_test
+    async def test_cancel_waiter(self):
+        ws = await self.ws_connect("/echo")
+        waiter = asyncio.create_task(self.handler.wait_closed())
+        other = asyncio.create_task(self.handler.wait_closed())
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiter
+        self.assertFalse(other.done())
+        ws.close(1000, "done")
+        await other
+        self.assertTrue(self.closed.is_set())
+        self.assertEqual(self.handler.close_code, 1000)
+        self.assertEqual(self.handler.close_reason, "done")
+
+    @gen_test
+    async def test_error_in_open(self):
+        with ExpectLog(app_log, "Uncaught exception"):
+            ws = await self.ws_connect("/error")
+            waiter = asyncio.create_task(self.handler.wait_closed())
+            await asyncio.sleep(0)
+            self.assertFalse(waiter.done())
+            self.fail_open.set()
+            await waiter
+            self.assertIsNone(await ws.read_message())
+
+
 class InvalidCompressionOfferTest(RawHandshakeMixin):
     def get_app(self):
         return Application([("/echo", EchoHandler, dict(compression_options={}))])
