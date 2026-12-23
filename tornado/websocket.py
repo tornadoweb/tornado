@@ -234,6 +234,8 @@ class WebSocketHandler(tornado.web.RequestHandler):
         self.close_code: int | None = None
         self.close_reason: str | None = None
         self._on_close_called = False
+        self.__websocket_running = False
+        self.__close_event: asyncio.Event | None = None
 
     async def get(self, *args: Any, **kwargs: Any) -> None:
         self.open_args = args
@@ -278,7 +280,15 @@ class WebSocketHandler(tornado.web.RequestHandler):
 
         self.ws_connection = self.get_websocket_protocol()
         if self.ws_connection:
-            await self.ws_connection.accept_connection(self)
+            self.__websocket_running = True
+            try:
+                await self.ws_connection.accept_connection(self)
+            finally:
+                # An exception in open() can bypass on_close().
+                self.__websocket_running = False
+                if self.__close_event is not None:
+                    self.__close_event.set()
+                    self.__close_event = None
         else:
             self.set_status(426, "Upgrade Required")
             self.set_header("Sec-WebSocket-Version", "13")
@@ -500,6 +510,7 @@ class WebSocketHandler(tornado.web.RequestHandler):
         """Closes this Web Socket.
 
         Once the close handshake is successful the socket will be closed.
+        Use `wait_closed` to wait for the connection to finish shutting down.
 
         ``code`` may be a numeric status code, taken from the values
         defined in `RFC 6455 section 7.4.1
@@ -515,6 +526,24 @@ class WebSocketHandler(tornado.web.RequestHandler):
         if self.ws_connection:
             self.ws_connection.close(code, reason)
             self.ws_connection = None
+
+    async def wait_closed(self) -> None:
+        """Wait for this handler to finish processing the WebSocket connection.
+
+        This method does not initiate shutdown. To shut down a server,
+        call `close` on each open handler, then await `wait_closed` on
+        each one before stopping the event loop. If the connection has
+        already closed, this method returns immediately.
+
+        Do not await this method in `open` or `on_message`. These
+        callbacks must return before the connection can finish closing.
+
+        .. versionadded:: 6.7
+        """
+        if self.__websocket_running:
+            if self.__close_event is None:
+                self.__close_event = asyncio.Event()
+            await self.__close_event.wait()
 
     def check_origin(self, origin: str) -> bool:
         """Override to enable support for allowing alternate origins.

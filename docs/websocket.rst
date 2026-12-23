@@ -24,6 +24,7 @@
 
    .. automethod:: WebSocketHandler.write_message
    .. automethod:: WebSocketHandler.close
+   .. automethod:: WebSocketHandler.wait_closed
 
    Configuration
    -------------
