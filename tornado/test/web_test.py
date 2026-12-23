@@ -44,6 +44,7 @@ from tornado.test.util import (
     TestCase,
     assert_memory_budget,
     ignore_deprecation,
+    sha1_for_non_security_use_only,
     skipNotCPython,
 )
 from tornado.testing import ExpectLog, gen_test, setup_with_context_manager
@@ -3026,6 +3027,19 @@ class Header304Test(SimpleHandlerTestCase):
         self.assertNotIn("Content-Language", response2.headers)
         # Not an entity header, but should not be added to 304s by chunking
         self.assertNotIn("Transfer-Encoding", response2.headers)
+
+
+class DefaultEtagTest(SimpleHandlerTestCase):
+    class Handler(RequestHandler):
+        def get(self):
+            self.write("hello")
+
+    def test_etag_does_not_need_sha1_for_security(self):
+        with sha1_for_non_security_use_only():
+            response = self.fetch("/")
+        self.assertEqual(
+            response.headers.get("Etag"), '"aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"'
+        )
 
 
 class StatusReasonTest(SimpleHandlerTestCase):

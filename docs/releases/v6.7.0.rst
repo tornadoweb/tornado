@@ -478,6 +478,9 @@ Type annotation changes
     ``None``, instead of causing an error.
   - A request path containing a null byte (such as ``/static/foo%00``) is now a 404 instead
     of a 500 with a logged traceback (a regression in 6.5.9).
+- The default `.RequestHandler.compute_etag` now marks its SHA-1 hash as a non-security
+  use (``usedforsecurity=False``), so responses no longer fail with a 500 where OpenSSL
+  only allows SHA-1 for non-security purposes (such as some FIPS 140-3 builds).
 
 `tornado.websocket`
 ~~~~~~~~~~~~~~~~~~~
@@ -504,6 +507,9 @@ Type annotation changes
   silently used a 9-bit window instead, which the peer might not be able to decompress.
 - Masking and unmasking messages is much faster, in both the pure-Python implementation
   (on CPython) and the C extension.
+- The ``Sec-WebSocket-Accept`` hash now marks SHA-1 as a non-security use
+  (``usedforsecurity=False``), so handshakes no longer fail where OpenSSL only allows SHA-1
+  for non-security purposes (such as some FIPS 140-3 builds).
 
 `tornado.wsgi`
 ~~~~~~~~~~~~~~

@@ -949,7 +949,9 @@ class WebSocketProtocol13(WebSocketProtocol):
         """Computes the value for the Sec-WebSocket-Accept header,
         given the value for Sec-WebSocket-Key.
         """
-        sha1 = hashlib.sha1()
+        # RFC 6455 requires SHA-1 here; it is not a security use, so mark
+        # it as such for builds that only allow SHA-1 for non-security use.
+        sha1 = hashlib.sha1(usedforsecurity=False)
         sha1.update(utf8(key))
         sha1.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")  # Magic value
         return native_str(base64.b64encode(sha1.digest()))
