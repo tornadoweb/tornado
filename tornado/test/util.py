@@ -1,5 +1,6 @@
 import contextlib
 import gc
+import hashlib
 import os
 import platform
 import socket
@@ -9,6 +10,7 @@ import textwrap
 import time
 import typing
 import unittest
+import unittest.mock
 import warnings
 from collections.abc import Callable, Generator
 
@@ -170,6 +172,24 @@ def ignore_deprecation():
     """Context manager to ignore deprecation warnings."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
+        yield
+
+
+@contextlib.contextmanager
+def sha1_for_non_security_use_only() -> Generator[None, None, None]:
+    """Make `hashlib.sha1` refuse calls that don't pass ``usedforsecurity=False``.
+
+    This is how ``hashlib.sha1`` behaves when OpenSSL runs with a FIPS
+    provider that does not offer SHA-1 and ``default_properties = fips=yes``.
+    """
+    real_sha1 = hashlib.sha1
+
+    def sha1(data: bytes = b"", *, usedforsecurity: bool = True) -> typing.Any:
+        if usedforsecurity:
+            raise ValueError("[digital envelope routines] unsupported")
+        return real_sha1(data, usedforsecurity=False)
+
+    with unittest.mock.patch.object(hashlib, "sha1", sha1):
         yield
 
 

@@ -1976,7 +1976,10 @@ class RequestHandler:
         May be overridden to provide custom etag implementations,
         or may return None to disable tornado's default etag support.
         """
-        hasher = hashlib.sha1()
+        # The ETag is a cache validator, not a security feature, so SHA-1 is
+        # marked as a non-security use. Otherwise it is refused where SHA-1 is
+        # only allowed for non-security purposes (such as some FIPS builds).
+        hasher = hashlib.sha1(usedforsecurity=False)
         for part in self._write_buffer:
             hasher.update(part)
         return '"%s"' % hasher.hexdigest()

@@ -27,6 +27,7 @@ from tornado.test.util import (
     assert_memory_budget,
     ignore_deprecation,
     refusing_port,
+    sha1_for_non_security_use_only,
     skipNotCPython,
 )
 from tornado.testing import ExpectLog, bind_unused_port, gen_test
@@ -47,6 +48,7 @@ from tornado.websocket import (
     WebSocketClosedError,
     WebSocketError,
     WebSocketHandler,
+    WebSocketProtocol13,
     websocket_connect,
 )
 
@@ -392,6 +394,22 @@ class WebSocketTest(WebSocketBaseTestCase):
         self.close_future.add_done_callback(lambda f: self.stop())
         ws.close()
         self.wait()
+
+    @gen_test
+    def test_handshake_does_not_need_sha1_for_security(self):
+        with sha1_for_non_security_use_only():
+            ws = yield self.ws_connect("/echo")
+            yield ws.write_message("hello")
+            response = yield ws.read_message()
+        self.assertEqual(response, "hello")
+
+    def test_accept_value_does_not_need_sha1_for_security(self):
+        # The example handshake from RFC 6455 section 1.3.
+        with sha1_for_non_security_use_only():
+            accept = WebSocketProtocol13.compute_accept_value(
+                "dGhlIHNhbXBsZSBub25jZQ=="
+            )
+        self.assertEqual(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
 
     @gen_test
     def test_binary_message(self):
