@@ -295,6 +295,20 @@ Foo
         self.assertEqual(file["filename"], "ab.txt")
         self.assertEqual(file["body"], b"Foo")
 
+    def test_file_upload_with_escaped_backslash_in_name(self):
+        data = (
+            b"--1234\r\n"
+            rb'Content-Disposition: form-data; name="dir\\"; filename="x.txt"'
+            b"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            b"data\r\n--1234--\r\n"
+        )
+        args, files = form_data_args()
+        parse_multipart_form_data(b"1234", data, args, files)
+        self.assertEqual(args, {})
+        self.assertEqual(set(files), {"dir\\"})
+        self.assertEqual(files["dir\\"][0]["filename"], "x.txt")
+        self.assertEqual(files["dir\\"][0]["body"], b"data")
+
     def test_unquoted_names(self):
         # quotes are optional unless special characters are present
         data = b"""\
@@ -599,6 +613,16 @@ class ParseHeaderTest(TestCase):
         self.assertEqual(
             _parse_header("TEXT/PLAIN; charset=UTF-8"),
             ("text/plain", {"charset": "UTF-8"}),
+        )
+
+    def test_quoted_pairs(self):
+        self.assertEqual(
+            _parse_header(r'form-data; name="a\\"; filename="x.txt"'),
+            ("form-data", {"name": "a\\", "filename": "x.txt"}),
+        )
+        self.assertEqual(
+            _parse_header(r'form-data; name="a\";b"; filename="x.txt"'),
+            ("form-data", {"name": 'a";b', "filename": "x.txt"}),
         )
 
     def test_mixed_rfc2231_continuations(self):
