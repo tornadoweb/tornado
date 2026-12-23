@@ -16,6 +16,14 @@ https://github.com/tornadoweb/tornado/security/advisories
 Vulnerability reports are also accepted via email to python.tornado.security@gmail.com.
 The GitHub security advisory feature is the preferred method when possible.
 
+## Credit
+
+The first person to report any vulnerability will be credited in the release
+notes and security advisory. Duplicate reports will not receive credit unless
+they add significant new information. Note that LLMs are likely to duplicate
+an existing report; a large fraction of LLM-initiated security reports are
+submitted by multiple people.
+
 ## Denial of service
 
 Any server spends CPU time processing the requests it receives, so the fact
