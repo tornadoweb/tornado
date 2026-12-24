@@ -384,6 +384,9 @@ Type annotation changes
 
 - Reversing a URL (`.Application.reverse_url`, `.RequestHandler.reverse_url`) whose pattern
   contains a literal ``%`` no longer fails or produces the wrong result.
+- URL patterns may now mix named and unnamed capturing groups, as long as all of the
+  unnamed groups come before the named groups. Unnamed groups are passed to the handler
+  by position and named groups by keyword, as before.
 
 ``tornado.simple_httpclient``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
