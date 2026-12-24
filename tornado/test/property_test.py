@@ -13,6 +13,7 @@ here) so it stays covered regardless of what Hypothesis generates.
 
 import gzip
 import os
+import struct
 import unittest
 import unittest.mock
 import urllib.parse
@@ -58,9 +59,12 @@ from tornado.util import (
     _websocket_mask_python,
 )
 from tornado.websocket import (
+    _VALID_CLOSE_CODES,
     _DecompressTooLargeError,
     _PerMessageDeflateCompressor,
     _PerMessageDeflateDecompressor,
+    _WebSocketParams,
+    WebSocketProtocol13,
 )
 
 try:
@@ -455,6 +459,70 @@ class WebSocketPropertyTest(TestCase):
         else:
             with self.assertRaises(_DecompressTooLargeError):
                 decompressor.decompress(compressed)
+
+
+class _CloseFrameStream:
+    """Minimal IOStream stand-in recording the frames written to it."""
+
+    def __init__(self):
+        self.written = []
+        self.is_closed = False
+
+    def write(self, data):
+        self.written.append(data)
+        return unittest.mock.MagicMock()
+
+    def closed(self):
+        return self.is_closed
+
+    def close(self):
+        self.is_closed = True
+
+
+class WebSocketCloseFramePropertyTest(TestCase):
+    def expected_reply_code(self, payload):
+        """The close code a peer should see in reply to ``payload``.
+
+        Returns None for a reply with an empty close body.
+        """
+        if len(payload) == 1:
+            return 1002
+        code = None
+        if len(payload) >= 2:
+            code = struct.unpack(">H", payload[:2])[0]
+            if code not in _VALID_CLOSE_CODES and not 3000 <= code <= 4999:
+                return 1002
+        if len(payload) > 2:
+            try:
+                payload[2:].decode("utf-8")
+            except UnicodeDecodeError:
+                return 1007
+        return code
+
+    # The specific malformed payloads that motivated this test (a
+    # one-byte body, an invalid UTF-8 reason, and reserved code 1005)
+    # are covered as example-based tests in websocket_test.py.
+    @given(st.binary(max_size=125))
+    def test_close_frame_arbitrary_payload(self, payload):
+        # Any close-frame payload a peer can send is handled without
+        # raising: a well-formed one is echoed, and a malformed one
+        # fails the connection with 1002 or 1007.
+        protocol = WebSocketProtocol13(
+            unittest.mock.MagicMock(), False, _WebSocketParams()
+        )
+        stream = _CloseFrameStream()
+        protocol.stream = stream  # type: ignore[assignment]
+        protocol._handle_message(0x8, payload)
+        self.assertEqual(len(stream.written), 1)
+        frame = stream.written[0]
+        self.assertEqual(frame[0] & 0x0F, 0x8)
+        body = frame[2:]
+        reply_code = struct.unpack(">H", body[:2])[0] if len(body) >= 2 else None
+        self.assertEqual(reply_code, self.expected_reply_code(payload))
+        if reply_code in (1002, 1007):
+            # The handler sees an abnormal closure, not the peer's
+            # code from a malformed frame.
+            self.assertIsNone(protocol.close_code)
 
 
 # A gzip stream: zero or more members, each compressed separately.

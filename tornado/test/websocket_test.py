@@ -4,6 +4,7 @@ import datetime
 import functools
 import gc
 import socket
+import struct
 import traceback
 import typing
 import unittest
@@ -1040,6 +1041,53 @@ class InvalidCompressedDataTest(WebSocketBaseTestCase):
         ws.protocol._write_frame(True, 0x0, data[5:])
         response = yield ws.read_message()
         self.assertEqual(response, message)
+
+
+class InvalidCloseFrameTest(WebSocketBaseTestCase):
+    def get_app(self):
+        return Application([("/echo", EchoHandler)])
+
+    @gen_test
+    def test_close_reason_invalid_utf8(self):
+        # A close reason that is not valid UTF-8 fails the connection
+        # with 1007 instead of raising UnicodeDecodeError in the
+        # frame loop (RFC 6455 section 5.5.1).
+        ws = yield self.ws_connect("/echo")
+        ws.protocol._write_frame(True, 0x8, struct.pack(">H", 1000) + b"\xff")
+        response = yield ws.read_message()
+        self.assertIsNone(response)
+        self.assertEqual(ws.close_code, 1007)
+
+    @gen_test
+    def test_close_frame_one_byte_payload(self):
+        # A one-byte close body is neither empty nor a status code
+        # (RFC 6455 section 5.5.1).
+        ws = yield self.ws_connect("/echo")
+        ws.protocol._write_frame(True, 0x8, b"\x03")
+        response = yield ws.read_message()
+        self.assertIsNone(response)
+        self.assertEqual(ws.close_code, 1002)
+
+    @gen_test
+    def test_close_frame_reserved_code(self):
+        # Reserved codes such as 1005 must not be sent in a close frame
+        # (RFC 6455 section 7.4.1), so the server must not echo them.
+        for code in (999, 1005, 1006, 1015, 5000):
+            ws = yield self.ws_connect("/echo")
+            ws.protocol._write_frame(True, 0x8, struct.pack(">H", code))
+            response = yield ws.read_message()
+            self.assertIsNone(response)
+            self.assertEqual(ws.close_code, 1002)
+
+    @gen_test
+    def test_close_frame_valid_code(self):
+        # A well-formed close frame is still echoed with its own code,
+        # including codes from the private-use range.
+        ws = yield self.ws_connect("/echo")
+        ws.protocol._write_frame(True, 0x8, struct.pack(">H", 4000) + b"bye")
+        response = yield ws.read_message()
+        self.assertIsNone(response)
+        self.assertEqual(ws.close_code, 4000)
 
 
 @abstract_base_test
