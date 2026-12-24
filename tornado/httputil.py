@@ -1117,11 +1117,18 @@ def parse_body_arguments(
                 "Unsupported Content-Encoding: %s" % headers["Content-Encoding"]
             )
         try:
-            fields = content_type.split(";")
+            # Use _parseparam rather than splitting on ";" so that
+            # semicolons inside quoted parameter values are not mistaken
+            # for parameter separators (which could look like a second
+            # boundary), and allow whitespace around the "=" as other
+            # parsers (e.g. the stdlib email package) do.
             boundaries = []
-            for field in fields[1:]:
-                k, sep, v = field.strip().partition("=")
-                if k.lower() == "boundary":
+            for field in list(_parseparam(";" + content_type))[1:]:
+                k, sep, v = field.partition("=")
+                if k.strip().lower() == "boundary":
+                    v = v.strip()
+                    if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+                        v = v[1:-1]
                     boundaries.append(v)
             if len(boundaries) > 1:
                 # Intermediaries may disagree about whether the first or last
