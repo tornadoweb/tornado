@@ -144,8 +144,10 @@ class BaseAsyncIOLoop(IOLoop):
         # happened in the other order, we could race against another
         # initialize() call which would see the closed asyncio loop,
         # assume it was closed from the asyncio side, and do this
-        # cleanup for us, leading to a KeyError.
-        del IOLoop._ioloop_for_asyncio[self.asyncio_loop]
+        # cleanup for us, leading to a KeyError. Another initialize()
+        # call may have already removed the mapping, so tolerate its
+        # absence.
+        IOLoop._ioloop_for_asyncio.pop(self.asyncio_loop, None)
         if self.selector_loop is not self.asyncio_loop:
             self.selector_loop.close()
         self.asyncio_loop.close()
