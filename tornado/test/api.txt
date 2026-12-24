@@ -535,7 +535,7 @@ tornado.log.LogFormatter: class(logging.Formatter)
 tornado.log.LogFormatter.DEFAULT_COLORS: attribute
 tornado.log.LogFormatter.DEFAULT_DATE_FORMAT: attribute
 tornado.log.LogFormatter.DEFAULT_FORMAT: attribute
-tornado.log.LogFormatter.__init__: method(self, fmt=..., datefmt='%y%m%d %H:%M:%S', style='%', color=True, colors=...)
+tornado.log.LogFormatter.__init__: method(self, fmt=..., datefmt='%y%m%d %H:%M:%S', style='%', color=None, colors=...)
 tornado.log.LogFormatter.format: method(self, record)
 tornado.log.access_log: data
 tornado.log.app_log: data

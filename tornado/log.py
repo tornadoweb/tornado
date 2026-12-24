@@ -122,11 +122,13 @@ class LogFormatter(logging.Formatter):
         fmt: str = DEFAULT_FORMAT,
         datefmt: str = DEFAULT_DATE_FORMAT,
         style: str = "%",
-        color: bool = True,
+        color: bool | None = None,
         colors: dict[int, int] = DEFAULT_COLORS,
     ) -> None:
         r"""
-        :arg bool color: Enables color support.
+        :arg color: If ``None`` (default), detect color support on standard
+          error. If ``True``, use ANSI colors regardless of standard error.
+          If ``False``, do not use colors.
         :arg str fmt: Log message format.
           It will be applied to the attributes dict of log records. The
           text between ``%(color)s`` and ``%(end_color)s`` will be colored
@@ -139,13 +141,18 @@ class LogFormatter(logging.Formatter):
         .. versionchanged:: 3.2
 
            Added ``fmt`` and ``datefmt`` arguments.
+
+        .. versionchanged:: 6.7
+
+           Pass ``color=True`` to force ANSI colors; the default still
+           detects color support on standard error.
         """
         logging.Formatter.__init__(self, datefmt=datefmt)
         self._fmt = fmt
 
         self._colors: dict[int, str] = {}
-        if color and _stderr_supports_color():
-            if curses is not None:
+        if color or (color is None and _stderr_supports_color()):
+            if color is None and curses is not None:
                 fg_color = curses.tigetstr("setaf") or curses.tigetstr("setf") or b""
 
                 for levelno, code in colors.items():
@@ -161,8 +168,6 @@ class LogFormatter(logging.Formatter):
                 else:
                     self._normal = ""
             else:
-                # If curses is not present (currently we'll only get here for
-                # colorama on windows), assume hard-coded ANSI color codes.
                 for levelno, code in colors.items():
                     self._colors[levelno] = "\033[2;3%dm" % code
                 self._normal = "\033[0m"

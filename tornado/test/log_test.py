@@ -14,6 +14,7 @@
 # under the License.
 import contextlib
 import glob
+import io
 import logging
 import os
 import re
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import warnings
+from unittest.mock import patch
 
 from tornado.escape import utf8
 from tornado.log import LogFormatter, define_logging_options, enable_pretty_logging
@@ -117,6 +119,20 @@ class LogFormatterTest(TestCase):
     def test_unicode_logging(self):
         self.logger.error("\u00e9")
         self.assertEqual(self.get_output(), utf8("\u00e9"))
+
+
+class LogFormatterColorTest(TestCase):
+    def test_explicit_color_with_redirected_stderr(self):
+        record = logging.LogRecord(
+            "test", logging.ERROR, __file__, 1, "error", (), None
+        )
+        fmt = "%(color)s%(message)s%(end_color)s"
+        with patch("sys.stderr", io.StringIO()):
+            self.assertEqual(
+                LogFormatter(fmt=fmt, color=True).format(record),
+                "\033[2;31merror\033[0m",
+            )
+            self.assertEqual(LogFormatter(fmt=fmt).format(record), "error")
 
 
 class EnablePrettyLoggingTest(TestCase):

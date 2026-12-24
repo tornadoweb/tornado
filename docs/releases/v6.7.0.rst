@@ -175,6 +175,8 @@ Backwards-incompatible changes
   ``Host`` header in ``headers``.
 - `.PeriodicCallback` now raises `ValueError` for a zero or negative `datetime.timedelta`
   ``callback_time``, as it already did for numbers.
+- `.LogFormatter` with ``color=True`` now forces ANSI colors, even when standard error is
+  redirected. Omit ``color`` or pass ``color=None`` to keep automatic detection.
 - On Python 3.16, which removes asyncio's event loop policy system, the deprecated
   ``tornado.platform.asyncio.AnyThreadEventLoopPolicy`` raises an error when it is used.
 
