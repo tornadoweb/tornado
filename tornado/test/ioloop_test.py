@@ -679,6 +679,13 @@ class TestPeriodicCallbackMath(TestCase):
         pc = PeriodicCallback(self.dummy, 10000)
         self.assertEqual(self.simulate_calls(pc, call_durations), expected)
 
+    def test_overrun_exact_multiple(self):
+        # 0.875 / 0.035 is slightly less than 25 in floating point. The next
+        # call must still be one full cycle after the end of the slow call.
+        pc = PeriodicCallback(self.dummy, 35)
+        first, second = self.simulate_calls(pc, [0.875, 0])
+        self.assertAlmostEqual(second - (first + 0.875), 0.035)
+
     def test_clock_backwards(self):
         pc = PeriodicCallback(self.dummy, 10000)
         # Backwards jumps are ignored, potentially resulting in a

@@ -979,6 +979,11 @@ class PeriodicCallback:
             self._next_timeout += (
                 math.floor((current_time - self._next_timeout) / callback_time_sec) + 1
             ) * callback_time_sec
+            if self._next_timeout <= current_time:
+                # The division above can round down to just under a whole
+                # number of cycles, which leaves us on the cycle that has
+                # already passed.
+                self._next_timeout += callback_time_sec
         else:
             # If the clock moved backwards, ensure we advance the next
             # timeout instead of recomputing the same value again.
