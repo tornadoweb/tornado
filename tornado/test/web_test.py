@@ -4226,6 +4226,42 @@ class SignedValueTest(TestCase):
                     )
                 )
 
+    def test_key_versioning_create_version1_value(self):
+        # Version 1 values carry no key version, so they are signed with
+        # key version 1, matching how decode verifies them. The key_version
+        # argument has no meaning for version 1.
+        with ignore_deprecation():
+            signed = create_signed_value(
+                SignedValueTest.SECRET_DICT,
+                "key",
+                "value",
+                version=1,
+                key_version=2,
+                clock=self.present,
+            )
+            expected = create_signed_value(
+                SignedValueTest.SECRET_DICT[1],
+                "key",
+                "value",
+                version=1,
+                clock=self.present,
+            )
+        self.assertEqual(signed, expected)
+        self.assertEqual(
+            decode_signed_value(
+                SignedValueTest.SECRET_DICT, "key", signed, clock=self.present
+            ),
+            b"value",
+        )
+        # Without key 1 there is nothing to sign a version 1 value with.
+        newkeys = SignedValueTest.SECRET_DICT.copy()
+        newkeys.pop(1)
+        with ignore_deprecation():
+            with self.assertRaises(ValueError):
+                create_signed_value(
+                    newkeys, "key", "value", version=1, clock=self.present
+                )
+
     def test_key_versioning_invalid_key(self):
         value = b"\xe9"
         signed = create_signed_value(
