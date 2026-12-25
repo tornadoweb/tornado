@@ -1245,6 +1245,12 @@ class WebSocketProtocol13(WebSocketProtocol):
             return
         is_masked = bool(mask_payloadlen & 0x80)
         payloadlen = mask_payloadlen & 0x7F
+        # RFC 6455 section 5.1: clients must mask all frames and servers
+        # must not mask any. Fail the connection if the peer violates this.
+        if is_masked == self.mask_outgoing:
+            self.close(1002, "invalid frame mask")
+            self._abort()
+            return
 
         # Parse and validate the length.
         if opcode_is_control and payloadlen >= 126:
