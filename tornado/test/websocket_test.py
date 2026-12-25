@@ -1019,7 +1019,10 @@ class FrameMaskTest(WebSocketBaseTestCase):
         class MaskedReplyHandler(TestWebSocketHandler):
             def on_message(self, message):
                 # Send a masked server frame, which is a protocol error.
-                self.ws_connection.stream.write(b"\x81\x85\x00\x00\x00\x00hello")
+                ws_connection = self.ws_connection
+                assert ws_connection is not None
+                assert ws_connection.stream is not None
+                ws_connection.stream.write(b"\x81\x85\x00\x00\x00\x00hello")
 
         return Application(
             [
