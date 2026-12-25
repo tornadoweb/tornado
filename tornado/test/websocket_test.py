@@ -1012,6 +1012,41 @@ class CompressedMessageMemoryTest(WebSocketBaseTestCase):
         self.assertEqual(ws.close_code, 1009)
 
 
+class FrameMaskTest(WebSocketBaseTestCase):
+    def get_app(self):
+        self.close_future: Future[tuple[int | None, str | None]] = Future()
+
+        class MaskedReplyHandler(TestWebSocketHandler):
+            def on_message(self, message):
+                # Send a masked server frame, which is a protocol error.
+                self.ws_connection.stream.write(b"\x81\x85\x00\x00\x00\x00hello")
+
+        return Application(
+            [
+                ("/echo", EchoHandler, dict(close_future=self.close_future)),
+                ("/masked", MaskedReplyHandler, dict(close_future=self.close_future)),
+            ]
+        )
+
+    @gen_test
+    def test_server_rejects_unmasked_frame(self):
+        ws = yield self.ws_connect("/echo")
+        # Send an unmasked client frame, which is a protocol error.
+        ws.protocol.stream.write(b"\x81\x05hello")
+        response = yield ws.read_message()
+        self.assertIsNone(response)
+        self.assertEqual(ws.close_code, 1002)
+
+    @gen_test
+    def test_client_rejects_masked_frame(self):
+        ws = yield self.ws_connect("/masked")
+        ws.write_message("hello")
+        response = yield ws.read_message()
+        self.assertIsNone(response)
+        close_code, _ = yield self.close_future
+        self.assertEqual(close_code, 1002)
+
+
 class InvalidCompressedDataTest(WebSocketBaseTestCase):
     def get_app(self):
         return Application([("/", EchoHandler, dict(compression_options={}))])
