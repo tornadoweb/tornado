@@ -736,7 +736,10 @@ class WebSocketProtocol(abc.ABC):
     # boundary is currently pretty ad-hoc.
     @abc.abstractmethod
     def _process_server_headers(
-        self, key: str | bytes, headers: httputil.HTTPHeaders
+        self,
+        key: str | bytes,
+        headers: httputil.HTTPHeaders,
+        request_headers: httputil.HTTPHeaders | None = None,
     ) -> None:
         raise NotImplementedError()
 
@@ -1036,7 +1039,10 @@ class WebSocketProtocol13(WebSocketProtocol):
         return []
 
     def _process_server_headers(
-        self, key: str | bytes, headers: httputil.HTTPHeaders
+        self,
+        key: str | bytes,
+        headers: httputil.HTTPHeaders,
+        request_headers: httputil.HTTPHeaders | None = None,
     ) -> None:
         """Process the headers sent by the server to this client connection.
 
@@ -1062,7 +1068,18 @@ class WebSocketProtocol13(WebSocketProtocol):
             else:
                 raise ValueError("unsupported extension %r" % (ext,))
 
-        self.selected_subprotocol = headers.get("Sec-WebSocket-Protocol", None)
+        offered: set[str] = set()
+        if request_headers is not None:
+            raw_protocols = request_headers.get("Sec-WebSocket-Protocol") or ""
+            offered = {p.strip() for p in raw_protocols.split(",") if p.strip()}
+        subprotocol = headers.get("Sec-WebSocket-Protocol", None)
+        if subprotocol is not None:
+            subprotocol = subprotocol.strip()
+            if not subprotocol or "," in subprotocol or subprotocol not in offered:
+                raise WebSocketError(
+                    "Invalid Sec-WebSocket-Protocol header in handshake response"
+                )
+        self.selected_subprotocol = subprotocol
 
     def _get_compressor_options(
         self,
@@ -1650,7 +1667,9 @@ class WebSocketClientConnection(simple_httpclient._HTTPConnection):
         self.headers = headers
         self.protocol = self.get_websocket_protocol()
         try:
-            self.protocol._process_server_headers(self.key, self.headers)
+            self.protocol._process_server_headers(
+                self.key, self.headers, self.request.headers
+            )
         except (WebSocketError, ValueError) as e:
             if not isinstance(e, WebSocketError):
                 e = WebSocketError("Invalid WebSocket handshake response: %s" % e)
