@@ -1695,3 +1695,50 @@ class WebSocketClientHandshakeTest(AsyncTestCase):
         with self.assertRaises(WebSocketError):
             yield websocket_connect("ws://127.0.0.1:%d/" % port)
         yield server.handler_future
+
+    @gen_test
+    def test_unoffered_subprotocol_rejected(self):
+        server, port = self.start_fake_server(
+            extra=b"Sec-WebSocket-Protocol: evil\r\n"
+        )
+        with self.assertRaises(WebSocketError) as cm:
+            yield websocket_connect(
+                "ws://127.0.0.1:%d/" % port, subprotocols=["chat"]
+            )
+        self.assertIn("Sec-WebSocket-Protocol", str(cm.exception))
+        yield server.handler_future
+
+    @gen_test
+    def test_subprotocol_rejected_when_none_offered(self):
+        server, port = self.start_fake_server(
+            extra=b"Sec-WebSocket-Protocol: chat\r\n"
+        )
+        with self.assertRaises(WebSocketError) as cm:
+            yield websocket_connect("ws://127.0.0.1:%d/" % port)
+        self.assertIn("Sec-WebSocket-Protocol", str(cm.exception))
+        yield server.handler_future
+
+    @gen_test
+    def test_offered_subprotocol_accepted(self):
+        server, port = self.start_fake_server(
+            extra=b"Sec-WebSocket-Protocol: chat\r\n"
+        )
+        ws = yield websocket_connect(
+            "ws://127.0.0.1:%d/" % port, subprotocols=["chat", "json"]
+        )
+        self.assertEqual(ws.selected_subprotocol, "chat")
+        ws.close()
+        ws.stream.close()
+        yield server.handler_future
+
+    @gen_test
+    def test_multiple_subprotocols_in_response_rejected(self):
+        server, port = self.start_fake_server(
+            extra=b"Sec-WebSocket-Protocol: chat, json\r\n"
+        )
+        with self.assertRaises(WebSocketError) as cm:
+            yield websocket_connect(
+                "ws://127.0.0.1:%d/" % port, subprotocols=["chat", "json"]
+            )
+        self.assertIn("Sec-WebSocket-Protocol", str(cm.exception))
+        yield server.handler_future

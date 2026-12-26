@@ -1062,7 +1062,21 @@ class WebSocketProtocol13(WebSocketProtocol):
             else:
                 raise ValueError("unsupported extension %r" % (ext,))
 
-        self.selected_subprotocol = headers.get("Sec-WebSocket-Protocol", None)
+        offered = {
+            token.strip()
+            for token in (
+                self.handler.request.headers.get("Sec-WebSocket-Protocol") or ""
+            ).split(",")
+            if token.strip()
+        }
+        subprotocol = headers.get("Sec-WebSocket-Protocol", None)
+        if subprotocol is not None:
+            subprotocol = subprotocol.strip()
+            if not subprotocol or "," in subprotocol or subprotocol not in offered:
+                raise WebSocketError(
+                    "Invalid Sec-WebSocket-Protocol header in handshake response"
+                )
+        self.selected_subprotocol = subprotocol
 
     def _get_compressor_options(
         self,
