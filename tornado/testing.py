@@ -415,6 +415,15 @@ class AsyncHTTPTestCase(AsyncTestCase):
         `.AsyncHTTPClient.fetch` (and so could be used to pass
         ``method="POST"``, ``body="..."``, etc).
 
+        To test a route registered for a specific host with
+        `.Application.add_handlers`, pass a relative path and set the
+        ``Host`` header to the subdomain you want to test. ::
+
+            response = self.fetch("/items", headers={"Host": "api.example.com"})
+
+        The client connects to the local test server, and the application
+        uses the supplied host to select the handler.
+
         If the path begins with http:// or https://, it will be treated as a
         full URL and will be fetched as-is.
 
