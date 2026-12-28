@@ -3007,6 +3007,16 @@ class RedirectHandler(RequestHandler):
         self.redirect(to_url, permanent=self._permanent)
 
 
+# Writes that complete synchronously into the socket buffer do not suspend
+# when awaiting flush(), so a fast download of a large static file could
+# otherwise monopolize the IOLoop until the entire file is sent. Yield to the
+# IOLoop after sending this many bytes without suspending. Each chunk also
+# counts as _CHUNK_YIELD_COST bytes so custom get_content() implementations
+# yielding many small chunks still yield periodically.
+_YIELD_THRESHOLD = 256 * 1024
+_CHUNK_YIELD_COST = 1024
+
+
 class StaticFileHandler(RequestHandler):
     """A simple handler that can serve static content from a directory.
 
@@ -3237,18 +3247,27 @@ class StaticFileHandler(RequestHandler):
             if isinstance(content, bytes):
                 content = [content]
             remaining = content_length
+            work = 0  # See _YIELD_THRESHOLD
             for chunk in content:
                 # The file may have grown since Content-Length was calculated.
                 chunk = chunk[:remaining]
                 if chunk:
                     try:
                         self.write(chunk)
-                        await self.flush()
+                        flush_future = self.flush()
+                        if isinstance(flush_future, Future) and flush_future.done():
+                            work += len(chunk) + _CHUNK_YIELD_COST
+                        else:
+                            work = 0
+                        await flush_future
                     except iostream.StreamClosedError:
                         return
                     remaining -= len(chunk)
                 if remaining == 0:
                     return
+                if work >= _YIELD_THRESHOLD:
+                    work = 0
+                    await asyncio.sleep(0)
         else:
             assert self.request.method == "HEAD"
 
