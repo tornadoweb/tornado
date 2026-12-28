@@ -3,7 +3,9 @@ import contextlib
 import datetime
 import functools
 import gc
+import json
 import socket
+import ssl
 import traceback
 import typing
 import unittest
@@ -20,6 +22,7 @@ from tornado.simple_httpclient import SimpleAsyncHTTPClient
 from tornado.tcpserver import TCPServer
 from tornado.template import DictLoader
 from tornado.test.util import (
+    AsyncHTTPSTestCase,
     AsyncHTTPTestCase,
     AsyncTestCase,
     TestCase,
@@ -1695,3 +1698,129 @@ class WebSocketClientHandshakeTest(AsyncTestCase):
         with self.assertRaises(WebSocketError):
             yield websocket_connect("ws://127.0.0.1:%d/" % port)
         yield server.handler_future
+
+
+class WebSocketPlainSSLCertificateTest(WebSocketBaseTestCase):
+    def get_app(self):
+        class Handler(TestWebSocketHandler):
+            def open(self):
+                self.open_handler_cert = self.get_ssl_certificate()
+                self.open_request_cert = self.request.get_ssl_certificate()
+
+            def on_message(self, message):
+                self.write_message(
+                    json.dumps(
+                        {
+                            "open_handler": self.open_handler_cert,
+                            "open_request": self.open_request_cert,
+                            "msg_handler": self.get_ssl_certificate(),
+                            "msg_request": self.request.get_ssl_certificate(),
+                        }
+                    )
+                )
+
+        return Application([("/cert", Handler)])
+
+    @gen_test
+    async def test_plain_websocket_get_ssl_certificate(self):
+        ws = await self.ws_connect("/cert")
+        ws.write_message("check")
+        resp = json.loads(await ws.read_message())
+        self.assertEqual(
+            resp,
+            {
+                "open_handler": None,
+                "open_request": None,
+                "msg_handler": None,
+                "msg_request": None,
+            },
+        )
+        ws.close()
+
+
+class WebSocketSSLClientCertificateTest(AsyncHTTPSTestCase):
+    def get_app(self):
+        class CertHandler(WebSocketHandler):
+            def prepare(self):
+                self.prepare_cert = self.get_ssl_certificate()
+
+            def open(self):
+                self.open_cert = self.get_ssl_certificate()
+                self.open_request_cert = self.request.get_ssl_certificate()
+
+            def on_message(self, message):
+                if message == "binary":
+                    cert = self.get_ssl_certificate(binary_form=True)
+                    self.write_message(cert or b"", binary=True)
+                else:
+                    msg_cert = self.get_ssl_certificate()
+                    self.write_message(
+                        json.dumps(
+                            {
+                                "prepare": self.prepare_cert,
+                                "open": self.open_cert,
+                                "open_request": self.open_request_cert,
+                                "message": msg_cert,
+                            }
+                        )
+                    )
+
+        return Application([("/cert", CertHandler)])
+
+    def get_ssl_options(self):
+        options = super().get_ssl_options()
+        options.update(cert_reqs=ssl.CERT_OPTIONAL, ca_certs=options["certfile"])
+        return options
+
+    @gen_test
+    async def test_wss_get_ssl_certificate(self):
+        options = self.get_ssl_options()
+        url = f"wss://127.0.0.1:{self.get_http_port()}/cert"
+        req = HTTPRequest(
+            url,
+            validate_cert=False,
+            client_cert=options["certfile"],
+            client_key=options["keyfile"],
+        )
+        ws = await websocket_connect(req)
+        ws.write_message("dict")
+        msg = await ws.read_message()
+        assert msg is not None
+        resp = json.loads(msg)
+        for phase in ("prepare", "open", "message"):
+            self.assertEqual(
+                resp[phase]["subject"], [[["commonName", "foo.example.com"]]]
+            )
+            self.assertEqual(
+                resp[phase]["subjectAltName"], [["DNS", "foo.example.com"]]
+            )
+        # After the handshake detaches the HTTP stream, request.get_ssl_certificate()
+        # returns None rather than raising AttributeError.
+        self.assertIsNone(resp["open_request"])
+
+        ws.write_message("binary")
+        der = await ws.read_message()
+        with open(options["certfile"], encoding="ascii") as cert_file:
+            expected_der = ssl.PEM_cert_to_DER_cert(cert_file.read())
+        self.assertEqual(der, expected_der)
+        ws.close()
+
+    @gen_test
+    async def test_wss_without_client_certificate(self):
+        url = f"wss://127.0.0.1:{self.get_http_port()}/cert"
+        req = HTTPRequest(url, validate_cert=False)
+        ws = await websocket_connect(req)
+        ws.write_message("dict")
+        msg = await ws.read_message()
+        assert msg is not None
+        resp = json.loads(msg)
+        self.assertEqual(
+            resp,
+            {
+                "prepare": None,
+                "open": None,
+                "open_request": None,
+                "message": None,
+            },
+        )
+        ws.close()

@@ -1180,6 +1180,7 @@ tornado.websocket.WebSocketHandler.close_code: attribute
 tornado.websocket.WebSocketHandler.close_reason: attribute
 tornado.websocket.WebSocketHandler.get: method(self, *args, **kwargs)
 tornado.websocket.WebSocketHandler.get_compression_options: method(self)
+tornado.websocket.WebSocketHandler.get_ssl_certificate: method(self, binary_form=False)
 tornado.websocket.WebSocketHandler.get_websocket_protocol: method(self)
 tornado.websocket.WebSocketHandler.max_message_size: property
 tornado.websocket.WebSocketHandler.on_close: method(self)

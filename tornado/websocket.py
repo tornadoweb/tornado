@@ -18,6 +18,7 @@ import functools
 import hashlib
 import logging
 import os
+import ssl
 import struct
 import sys
 import warnings
@@ -633,6 +634,36 @@ class WebSocketHandler(tornado.web.RequestHandler):
             )
             return WebSocketProtocol13(self, False, params)
         return None
+
+    def get_ssl_certificate(
+        self, binary_form: bool = False
+    ) -> None | dict[str, Any] | bytes:
+        """Returns the client's SSL certificate, if any.
+
+        Unlike `.HTTPServerRequest.get_ssl_certificate`, this method remains
+        usable after the WebSocket handshake detaches the underlying stream
+        from the HTTP connection (for example, inside `open` and
+        `on_message`). Before the handshake completes (for example, in
+        ``prepare``), it delegates to ``self.request.get_ssl_certificate()``.
+        Returns ``None`` after `close` has been called or inside `on_close`.
+
+        See `.HTTPServerRequest.get_ssl_certificate` for details on the
+        return value and server SSL configuration.
+
+        .. versionadded:: 6.7
+        """
+        if self.ws_connection is None:
+            return self.request.get_ssl_certificate(binary_form=binary_form)
+        stream = self.ws_connection.stream
+        if stream is None:
+            return None
+        sock = getattr(stream, "socket", None)
+        if not isinstance(sock, ssl.SSLSocket):
+            return None
+        try:
+            return sock.getpeercert(binary_form=binary_form)
+        except ssl.SSLError:
+            return None
 
     def _detach_stream(self) -> IOStream:
         # disable non-WS methods

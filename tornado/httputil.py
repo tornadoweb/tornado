@@ -33,7 +33,7 @@ import time
 import unicodedata
 from functools import lru_cache
 from http.client import responses as responses  # noqa: F401
-from ssl import SSLError
+from ssl import SSLError, SSLSocket
 import urllib.parse
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -653,9 +653,13 @@ class HTTPServerRequest:
             if self.connection is None:
                 return None
             # TODO: add a method to HTTPConnection for this so it can work with HTTP/2
-            return self.connection.stream.socket.getpeercert(  # type: ignore
-                binary_form=binary_form
-            )
+            stream = getattr(self.connection, "stream", None)
+            if stream is None:
+                return None
+            sock = getattr(stream, "socket", None)
+            if not isinstance(sock, SSLSocket):
+                return None
+            return sock.getpeercert(binary_form=binary_form)
         except SSLError:
             return None
 

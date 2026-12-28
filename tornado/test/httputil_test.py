@@ -997,6 +997,37 @@ class HTTPServerRequestTest(TestCase):
             HTTPServerRequest(start_line=RequestStartLine("GET", uri, "HTTP/1.0"))
         self.assertIn("Max number of fields exceeded", str(cm.exception))
 
+    def test_get_ssl_certificate_without_ssl(self):
+        # No connection
+        request = HTTPServerRequest(start_line=RequestStartLine("GET", "/", "HTTP/1.0"))
+        self.assertIsNone(request.get_ssl_certificate())
+        self.assertIsNone(request.get_ssl_certificate(binary_form=True))
+
+        # Detached connection (connection.stream is None, e.g. after WebSocket upgrade)
+        class _DetachedConnection:
+            stream = None
+
+        request_detached = HTTPServerRequest(
+            start_line=RequestStartLine("GET", "/", "HTTP/1.0"),
+            connection=_DetachedConnection(),  # type: ignore[arg-type]
+        )
+        self.assertIsNone(request_detached.get_ssl_certificate())
+        self.assertIsNone(request_detached.get_ssl_certificate(binary_form=True))
+
+        # Plain non-TLS socket
+        class _PlainStream:
+            socket = object()
+
+        class _PlainConnection:
+            stream = _PlainStream()
+
+        request_plain = HTTPServerRequest(
+            start_line=RequestStartLine("GET", "/", "HTTP/1.0"),
+            connection=_PlainConnection(),  # type: ignore[arg-type]
+        )
+        self.assertIsNone(request_plain.get_ssl_certificate())
+        self.assertIsNone(request_plain.get_ssl_certificate(binary_form=True))
+
 
 class ParseRequestStartLineTest(TestCase):
     METHOD = "GET"
