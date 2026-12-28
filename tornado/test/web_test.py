@@ -2799,6 +2799,67 @@ class StaticFileWithPathTest(WebTestCase):
         self.assertEqual(response.body, b"H\xc3\xa9llo\n")
 
 
+class StaticFileYieldTest(WebTestCase):
+    """Large static file responses must yield periodically to the event loop
+    even when flush() completes immediately without backpressure (issue #2997).
+    """
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir)
+        # 1 MiB file (16 default 64 KiB chunks)
+        self.payload = bytes(range(256)) * 4096
+        with open(os.path.join(self.tmpdir, "large.bin"), "wb") as f:
+            f.write(self.payload)
+        self.events: list[str] = []
+        super().setUp()
+
+    def get_handlers(self):
+        events = self.events
+
+        class FastFlushStaticFileHandler(StaticFileHandler):
+            def write(self, chunk):
+                self._captured.append(chunk)
+
+            def flush(self, include_footers=False):
+                # Simulate a fast socket where flush() completes immediately
+                # without suspending to the event loop.
+                done: Future[None] = Future()
+                done.set_result(None)
+                return done
+
+            async def get(self, path, include_body=True):
+                self._captured: list[bytes] = []
+                loop = asyncio.get_running_loop()
+                loop.call_soon(events.append, "other_callback")
+                await super().get(path, include_body=include_body)
+                events.append("get_done")
+                for chunk in self._captured:
+                    super().write(chunk)
+                    await super().flush()
+
+        return [
+            ("/static/(.*)", FastFlushStaticFileHandler, {"path": self.tmpdir}),
+        ]
+
+    def test_yields_during_large_file(self):
+        response = self.fetch("/static/large.bin")
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.body, self.payload)
+        self.assertEqual(self.events, ["other_callback", "get_done"])
+
+    def test_yields_during_large_range(self):
+        start = 65536
+        end = 65536 + 512 * 1024 - 1
+        response = self.fetch(
+            "/static/large.bin",
+            headers={"Range": f"bytes={start}-{end}"},
+        )
+        self.assertEqual(response.code, 206)
+        self.assertEqual(response.body, self.payload[start : end + 1])
+        self.assertEqual(self.events, ["other_callback", "get_done"])
+
+
 class CustomStaticFileTest(WebTestCase):
     def get_handlers(self):
         class MyStaticFileHandler(StaticFileHandler):
