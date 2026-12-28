@@ -31,6 +31,7 @@
    .. automethod:: WebSocketHandler.check_origin
    .. automethod:: WebSocketHandler.get_compression_options
    .. automethod:: WebSocketHandler.set_nodelay
+   .. automethod:: WebSocketHandler.get_ssl_certificate
 
    Other
    -----

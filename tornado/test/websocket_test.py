@@ -1784,7 +1784,9 @@ class WebSocketSSLClientCertificateTest(AsyncHTTPSTestCase):
         )
         ws = await websocket_connect(req)
         ws.write_message("dict")
-        resp = json.loads(await ws.read_message())
+        msg = await ws.read_message()
+        assert msg is not None
+        resp = json.loads(msg)
         for phase in ("prepare", "open", "message"):
             self.assertEqual(
                 resp[phase]["subject"], [[["commonName", "foo.example.com"]]]
@@ -1809,7 +1811,9 @@ class WebSocketSSLClientCertificateTest(AsyncHTTPSTestCase):
         req = HTTPRequest(url, validate_cert=False)
         ws = await websocket_connect(req)
         ws.write_message("dict")
-        resp = json.loads(await ws.read_message())
+        msg = await ws.read_message()
+        assert msg is not None
+        resp = json.loads(msg)
         self.assertEqual(
             resp,
             {

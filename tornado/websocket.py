@@ -640,13 +640,14 @@ class WebSocketHandler(tornado.web.RequestHandler):
     ) -> None | dict[str, Any] | bytes:
         """Returns the client's SSL certificate, if any.
 
-        Unlike `HTTPServerRequest.get_ssl_certificate`, this method remains
+        Unlike `.HTTPServerRequest.get_ssl_certificate`, this method remains
         usable after the WebSocket handshake detaches the underlying stream
         from the HTTP connection (for example, inside `open` and
         `on_message`). Before the handshake completes (for example, in
-        `prepare`), it delegates to ``self.request.get_ssl_certificate()``.
+        ``prepare``), it delegates to ``self.request.get_ssl_certificate()``.
+        Returns ``None`` after `close` has been called or inside `on_close`.
 
-        See `HTTPServerRequest.get_ssl_certificate` for details on the
+        See `.HTTPServerRequest.get_ssl_certificate` for details on the
         return value and server SSL configuration.
 
         .. versionadded:: 6.7
