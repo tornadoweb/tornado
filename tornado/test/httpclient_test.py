@@ -1397,6 +1397,18 @@ X-XSS-Protection: 1;
 
 
 class AsyncHTTPClientDefaultsTest(AsyncTestCase):
+    def test_context_manager_closes_shared_client(self):
+        with AsyncHTTPClient() as client:
+            self.assertIs(client, AsyncHTTPClient())
+            self.assertFalse(client._closed)
+        self.assertTrue(client._closed)
+        self.assertNotIn(self.io_loop, AsyncHTTPClient._async_clients())
+
+    def test_context_manager_closes_forced_instance(self):
+        with AsyncHTTPClient(force_instance=True) as client:
+            self.assertFalse(client._closed)
+        self.assertTrue(client._closed)
+
     def test_disallowed_in_configure(self):
         # With configure(), the error is raised when the shared instance
         # is created, and the failed instance is not cached.
