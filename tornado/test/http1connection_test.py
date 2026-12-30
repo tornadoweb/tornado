@@ -40,6 +40,40 @@ class HTTP1ConnectionTest(AsyncTestCase):
         self.io_loop.remove_handler(listener)
         listener.close()
 
+    def test_connection_header_is_a_token_list(self):
+        conn = HTTP1Connection(self.server_stream, False)
+        request = httputil.RequestStartLine("GET", "/", "HTTP/1.1")
+        self.assertFalse(
+            conn._can_keep_alive(
+                request, httputil.HTTPHeaders({"Connection": "TE, close"})
+            )
+        )
+        self.assertFalse(
+            conn._can_keep_alive(
+                request, httputil.HTTPHeaders({"Connection": "close, TE"})
+            )
+        )
+        self.assertTrue(
+            conn._can_keep_alive(
+                request, httputil.HTTPHeaders({"Connection": "keep-alive"})
+            )
+        )
+
+        request = httputil.RequestStartLine("GET", "/", "HTTP/1.0")
+        self.assertTrue(
+            conn._can_keep_alive(
+                request,
+                httputil.HTTPHeaders(
+                    {"Connection": "Keep-Alive, TE", "Content-Length": "0"}
+                ),
+            )
+        )
+        self.assertFalse(
+            conn._can_keep_alive(
+                request, httputil.HTTPHeaders({"Connection": "TE"})
+            )
+        )
+
     @gen_test
     def test_1xx_does_not_read_a_second_body(self):
         # An informational (1xx) response is followed by the real response,
