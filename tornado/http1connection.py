@@ -789,10 +789,13 @@ class HTTP1Connection(httputil.HTTPConnection):
         if self.params.no_keep_alive:
             return False
         connection_header = headers.get("Connection")
-        if connection_header is not None:
-            connection_header = connection_header.lower()
+        connection_tokens = (
+            {token.strip().lower() for token in connection_header.split(",")}
+            if connection_header is not None
+            else set()
+        )
         if start_line.version == "HTTP/1.1":
-            return connection_header != "close"
+            return "close" not in connection_tokens
         elif (
             "Content-Length" in headers
             or is_transfer_encoding_chunked(headers)
@@ -800,7 +803,7 @@ class HTTP1Connection(httputil.HTTPConnection):
         ):
             # start_line may be a request or response start line; only
             # the former has a method attribute.
-            return connection_header == "keep-alive"
+            return "keep-alive" in connection_tokens
         return False
 
     def _finish_request(self, future: "Optional[Future[None]]") -> None:
