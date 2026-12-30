@@ -211,6 +211,37 @@ linkify_tests: list[tuple[str | bytes, dict[str, Any], str]] = [
         {"extra_params": lambda href: '    rel="nofollow" class="external"  '},
         '<a href="http://www.external-link.com" rel="nofollow" class="external">www.external-link.com</a>',  # noqa: E501
     ),
+    # Schemes are case-insensitive and may contain +, -, and . (RFC 3986).
+    (
+        "HTTP://example.com",
+        {},
+        '<a href="HTTP://example.com">HTTP://example.com</a>',
+    ),
+    (
+        "WWW.example.com",
+        {},
+        '<a href="http://WWW.example.com">WWW.example.com</a>',
+    ),
+    (
+        "git+ssh://example.com/repo",
+        {"permitted_protocols": ["git+ssh"]},
+        '<a href="git+ssh://example.com/repo">git+ssh://example.com/repo</a>',
+    ),
+    (
+        "http://example.com",
+        {"permitted_protocols": ["HTTP"]},
+        '<a href="http://example.com">http://example.com</a>',
+    ),
+    (
+        "1http://example.com",
+        {"permitted_protocols": ["1http"]},
+        "1http://example.com",
+    ),
+    (
+        "FILE:///passwords.txt",
+        {},
+        "FILE:///passwords.txt",
+    ),
     # The examples from the linkify docstring.
     (
         "Hello http://tornadoweb.org!",
@@ -303,7 +334,7 @@ class EscapeTestCase(TestCase):
 
     def test_linkify_scaling(self):
         # Runs of hyphenated words used to take quadratic time.
-        cases = ["a-", "0-", "-1", "\u00e9-"]
+        cases = ["a-", "0-", "-1", "\u00e9-", "a.", "a+", "A-"]
         for unit in cases:
             for suffix in ["", ":"]:
                 with self.subTest(unit=unit, suffix=suffix):

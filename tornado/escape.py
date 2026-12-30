@@ -354,7 +354,7 @@ def recursive_unicode(obj: Any) -> Any:
 # a colon.
 _URL_RE = re.compile(
     to_unicode(
-        r"""\b((?:([\w-]{1,32}):(/{1,3})|www[.])(?:(?:(?:[^\s&()]|&amp;|&quot;)*(?:[^!"#$%&'()*+,.:;<=>?@\[\]^`{|}~\s]))|(?:\((?:[^\s&()]|&amp;|&quot;)*\)))+)"""  # noqa: E501
+        r"""(?i)\b((?:([a-z][a-z0-9+.-]{0,31}):(/{1,3})|www[.])(?:(?:(?:[^\s&()]|&amp;|&quot;)*(?:[^!"#$%&'()*+,.:;<=>?@\[\]^`{|}~\s]))|(?:\((?:[^\s&()]|&amp;|&quot;)*\)))+)"""  # noqa: E501
     )
 )
 
@@ -408,7 +408,9 @@ def linkify(
         if require_protocol and not proto:
             return url  # not protocol, no linkify
 
-        if proto and proto not in permitted_protocols:
+        if proto and proto.lower() not in {
+            allowed.lower() for allowed in permitted_protocols
+        }:
             return url  # bad protocol, no linkify
 
         href = m.group(1)
