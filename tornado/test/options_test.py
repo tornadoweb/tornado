@@ -256,6 +256,13 @@ class OptionsTest(TestCase):
         options.parse_command_line(["main.py", "--foo=1,3,5:7"])
         self.assertEqual(options.foo, [1, 3, 5, 6, 7])
 
+    def test_multiple_bool(self):
+        options = OptionParser()
+        options.define("foo", type=bool, multiple=True)
+        options.parse_command_line(["main.py", "--foo=true,false,0,1"])
+        self.assertEqual(options.foo, [True, False, False, True])
+        self.assertTrue(all(type(v) is bool for v in options.foo))
+
     def test_error_redefine(self):
         options = OptionParser()
         options.define("foo")
