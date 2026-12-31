@@ -1259,13 +1259,17 @@ class WebSocketProtocol13(WebSocketProtocol):
         elif payloadlen == 127:
             data = await self._read_bytes(8)
             payloadlen = struct.unpack("!Q", data)[0]
-        new_len = payloadlen
-        if self._fragmented_message_buffer is not None:
-            new_len += len(self._fragmented_message_buffer)
-        if new_len > self.params.max_message_size:
-            self.close(1009, "message too big")
-            self._abort()
-            return
+        # Control frames are not part of any message and may be interleaved
+        # with a fragmented message, so max_message_size does not apply to
+        # them or to the fragmented message while handling one.
+        if not opcode_is_control:
+            new_len = payloadlen
+            if self._fragmented_message_buffer is not None:
+                new_len += len(self._fragmented_message_buffer)
+            if new_len > self.params.max_message_size:
+                self.close(1009, "message too big")
+                self._abort()
+                return
 
         # Read the payload, unmasking if necessary.
         if is_masked:

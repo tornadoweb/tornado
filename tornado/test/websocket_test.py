@@ -1590,6 +1590,34 @@ class MaxMessageSizeTest(WebSocketBaseTestCase):
         # TODO: Needs tests of messages split over multiple
         # continuation frames.
 
+    @gen_test
+    def test_control_frame_with_fragmented_message(self):
+        ws = yield self.ws_connect("/")
+        msg = b"a" * 1024
+        # The first fragment fills the message size limit. A control
+        # frame may be interleaved with a fragmented message, and must
+        # not count towards the message's size.
+        ws.protocol._write_frame(False, 0x2, msg)
+        ws.protocol._write_frame(True, 0x9, b"ping")
+        ws.protocol._write_frame(True, 0x0, b"")
+        response = yield ws.read_message()
+        self.assertEqual(response, msg)
+
+
+class ControlFrameMaxMessageSizeTest(WebSocketBaseTestCase):
+    def get_app(self):
+        return Application([("/", EchoHandler)], websocket_max_message_size=10)
+
+    @gen_test
+    def test_control_frame_is_not_limited(self):
+        ws = yield self.ws_connect("/")
+        # Ping is a control frame, not a message, so max_message_size does
+        # not limit its payload (RFC 6455 allows up to 125 bytes).
+        ws.protocol._write_frame(True, 0x9, b"x" * 20)
+        ws.write_message("ok")
+        response = yield ws.read_message()
+        self.assertEqual(response, "ok")
+
 
 class FakeHandshakeServer(TCPServer):
     """Answers a websocket handshake request with a fixed 101 response."""
