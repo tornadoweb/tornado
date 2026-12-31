@@ -563,7 +563,7 @@ class _Option:
         if self.multiple:
             self._value = []
             for part in value.split(","):
-                if issubclass(self.type, numbers.Integral) and self.type is not bool:
+                if self.type is not bool and issubclass(self.type, numbers.Integral):
                     # allow ranges of the form X:Y (inclusive at both ends)
                     lo_str, _, hi_str = part.partition(":")
                     lo = _parse(lo_str)
