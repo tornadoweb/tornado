@@ -312,7 +312,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.1
+      - uses: astral-sh/setup-uv@v10.4.2
         name: Install uv
       - name: Run zizmor
         run: uvx zizmor .github/workflows
@@ -335,7 +335,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Run cibuildwheel
-        uses: pypa/cibuildwheel@v4.3.5
+        uses: pypa/cibuildwheel@v4.4.0
         env:
           # For speed, we only build one python version and one arch. We throw away the wheels
           # built here; the real build is defined in build.yml.
@@ -355,7 +355,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.1
+      - uses: astral-sh/setup-uv@v10.4.2
         name: Install uv
       - name: Run cog
         run: maint/scripts/runcog.sh
