@@ -368,6 +368,29 @@ Foo
         self.assertEqual(file["filename"], "áb.txt")
         self.assertEqual(file["body"], b"Foo")
 
+    def test_duplicate_content_disposition_params(self):
+        for disp in (
+            'form-data; name="safe"; name="admin"',
+            'form-data; name="safe"; NAME="admin"',
+            'form-data; name="files"; filename="a.txt"; filename="b.php"',
+            'form-data; name="files"; filename="a.txt"; FILENAME="b.php"',
+            "form-data; name=\"files\"; filename*=utf-8''a.txt; filename*=utf-8''b.php",
+            'form-data; name*0="a"; name*0="b"',
+            'form-data; name; name="admin"',
+        ):
+            with self.subTest(disp=disp):
+                data = (
+                    b"--1234\r\n"
+                    + b"Content-Disposition: "
+                    + utf8(disp)
+                    + b"\r\n\r\nFoo\r\n--1234--"
+                )
+                args, files = form_data_args()
+                with self.assertRaisesRegex(
+                    HTTPInputError, "Duplicate header parameter"
+                ):
+                    parse_multipart_form_data(b"1234", data, args, files)
+
     def test_non_ascii_filename_raw(self):
         data = """\
 --1234
@@ -632,6 +655,28 @@ class ParseHeaderTest(TestCase):
         self.assertEqual(
             _parse_header("permessage-deflate; client_max_window_bits=10; x"),
             ("permessage-deflate", {"client_max_window_bits": "10", "x": None}),
+        )
+
+    def test_duplicate_parameters_rejected(self):
+        for header in (
+            'form-data; name="a"; name="b"',
+            'form-data; name="a"; NAME="b"',
+            'form-data; filename="a.txt"; filename="b.txt"',
+            "form-data; filename*=utf-8''a.txt; filename*=utf-8''b.txt",
+            "permessage-deflate; client_no_context_takeover; client_no_context_takeover",
+            "permessage-deflate; client_max_window_bits; client_max_window_bits=10",
+        ):
+            with self.subTest(header=header):
+                with self.assertRaisesRegex(ValueError, "Duplicate header parameter"):
+                    _parse_header(header, allow_duplicates=False)
+
+    def test_rfc5987_fallback_and_extended_parameter_allowed(self):
+        self.assertEqual(
+            _parse_header(
+                'form-data; name="files"; filename="ab.txt"; filename*=UTF-8\'\'%C3%A1b.txt',
+                allow_duplicates=False,
+            ),
+            ("form-data", {"name": "files", "filename": "\u00e1b.txt"}),
         )
 
 

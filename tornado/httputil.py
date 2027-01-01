@@ -1185,7 +1185,9 @@ def parse_multipart_form_data(
         headers = HTTPHeaders.parse(part[:eoh].decode("utf-8"), _chars_are_bytes=False)
         disp_header = headers.get("Content-Disposition", "")
         try:
-            disposition, disp_params = _parse_header(disp_header)
+            disposition, disp_params = _parse_header(
+                disp_header, allow_duplicates=False
+            )
         except ValueError as e:
             raise HTTPInputError("Invalid multipart/form-data: %s" % e) from e
         if disposition != "form-data" or not part.endswith(b"\r\n"):
@@ -1319,7 +1321,9 @@ def _parseparam(s: str) -> Generator[str]:
         start = end
 
 
-def _parse_header(line: str) -> tuple[str, dict[str, str | None]]:
+def _parse_header(
+    line: str, *, allow_duplicates: bool = True
+) -> tuple[str, dict[str, str | None]]:
     r"""Parse a Content-type like header.
 
     Return the main content-type and a dictionary of options. Parameters
@@ -1342,14 +1346,24 @@ def _parse_header(line: str) -> tuple[str, dict[str, str | None]]:
     # decode_params treats first argument special, but we already stripped key
     params = [("Dummy", "value")]
     valueless = []
+    seen_params: set[str] | None = None if allow_duplicates else set()
     for p in parts:
         i = p.find("=")
         if i >= 0:
             name = p[:i].strip().lower()
+            if seen_params is not None:
+                if name in seen_params:
+                    raise ValueError(f"Duplicate header parameter: {name!r}")
+                seen_params.add(name)
             value = p[i + 1 :].strip()
             params.append((name, native_str(value)))
         elif p:
-            valueless.append(p.lower())
+            name = p.lower()
+            if seen_params is not None:
+                if name in seen_params:
+                    raise ValueError(f"Duplicate header parameter: {name!r}")
+                seen_params.add(name)
+            valueless.append(name)
     try:
         decoded_params = email.utils.decode_params(params)
     except TypeError:
