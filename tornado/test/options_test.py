@@ -323,3 +323,23 @@ class OptionsTest(TestCase):
         options.print_help(buf)
         self.assertIn("--with-dash", buf.getvalue())
         self.assertIn("--with-underscore", buf.getvalue())
+
+    def test_timedelta_case_insensitive(self):
+        options = OptionParser()
+        options.define("td", type=datetime.timedelta)
+        cases = [
+            ("5S", datetime.timedelta(seconds=5)),
+            ("2M", datetime.timedelta(minutes=2)),
+            ("1H", datetime.timedelta(hours=1)),
+            ("10MS", datetime.timedelta(milliseconds=10)),
+            ("500US", datetime.timedelta(microseconds=500)),
+            ("3D", datetime.timedelta(days=3)),
+            ("2W", datetime.timedelta(weeks=2)),
+            ("1.5Min", datetime.timedelta(minutes=1.5)),
+            ("5Seconds", datetime.timedelta(seconds=5)),
+            ("1H 30Min 15S", datetime.timedelta(hours=1, minutes=30, seconds=15)),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                options.parse_command_line(["main.py", f"--td={raw}"])
+                self.assertEqual(options.td, expected)
