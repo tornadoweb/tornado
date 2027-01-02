@@ -649,7 +649,7 @@ class _Option:
                 if not m:
                     raise Exception()
                 num = float(m.group(1))
-                units = m.group(2) or "seconds"
+                units = (m.group(2) or "seconds").lower()
                 units = self._TIMEDELTA_ABBREV_DICT.get(units, units)
 
                 sum += datetime.timedelta(**{units: num})
