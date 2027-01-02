@@ -438,9 +438,7 @@ class CookieTest(WebTestCase):
             def get(self):
                 # Mixed-case Expires and Comment may contain spaces
                 with ignore_deprecation():
-                    self.set_cookie(
-                        "e", "v", Expires="Wed, 09 Jun 2021 10:18:14 GMT"
-                    )
+                    self.set_cookie("e", "v", Expires="Wed, 09 Jun 2021 10:18:14 GMT")
                     self.set_cookie("c", "v", Comment="hello world")
 
         return [
