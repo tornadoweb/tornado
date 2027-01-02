@@ -434,6 +434,13 @@ class CookieTest(WebTestCase):
                 with ignore_deprecation():
                     self.set_cookie("a", "b", HttpOnly=True, pATH="/foo")
 
+        class SetCookieDeprecatedSpaceArgs(RequestHandler):
+            def get(self):
+                # Mixed-case Expires and Comment may contain spaces
+                with ignore_deprecation():
+                    self.set_cookie("e", "v", Expires="Wed, 09 Jun 2021 10:18:14 GMT")
+                    self.set_cookie("c", "v", Comment="hello world")
+
         return [
             ("/set", SetCookieHandler),
             ("/get", GetCookieHandler),
@@ -446,6 +453,7 @@ class CookieTest(WebTestCase):
             ("/set_expires_days", SetCookieExpiresDaysHandler),
             ("/set_falsy_flags", SetCookieFalsyFlags),
             ("/set_deprecated", SetCookieDeprecatedArgs),
+            ("/set_deprecated_space", SetCookieDeprecatedSpaceArgs),
         ]
 
     def test_set_cookie(self):
@@ -552,6 +560,17 @@ class CookieTest(WebTestCase):
         response = self.fetch("/set_deprecated")
         header = response.headers.get("Set-Cookie")
         self.assertEqual(header, "a=b; HttpOnly; Path=/foo")
+
+    def test_set_cookie_deprecated_space(self):
+        response = self.fetch("/set_deprecated_space")
+        headers = sorted(response.headers.get_list("Set-Cookie"))
+        self.assertEqual(
+            headers,
+            [
+                'c=v; Comment="hello world"; Path=/',
+                "e=v; expires=Wed, 09 Jun 2021 10:18:14 GMT; Path=/",
+            ],
+        )
 
 
 class AuthRedirectRequestHandler(RequestHandler):

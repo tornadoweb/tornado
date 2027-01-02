@@ -704,8 +704,15 @@ class RequestHandler:
                     f"Invalid cookie attribute {attr_name}={attr_value!r} for cookie {name!r}"
                 )
         for k, v in kwargs.items():
-            # Also check for disallowed characters in deprecated kwargs.
-            if re.search(r"[\x00-\x20\x3b\x7f]", str(v)):
+            # Also check for disallowed characters in deprecated kwargs. ``Expires``
+            # values are RFC 1123 HTTP-dates and ``Comment`` values may contain
+            # spaces, so allow ASCII space for those attributes while still
+            # rejecting control characters and semicolons.
+            if k.lower() in ("expires", "comment"):
+                pattern = r"[\x00-\x1f\x3b\x7f]"
+            else:
+                pattern = r"[\x00-\x20\x3b\x7f]"
+            if re.search(pattern, str(v)):
                 raise http.cookies.CookieError(
                     f"Invalid cookie attribute {k}={v!r} for cookie {name!r}"
                 )
